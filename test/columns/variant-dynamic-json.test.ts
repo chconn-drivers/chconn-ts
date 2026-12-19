@@ -352,6 +352,45 @@ describe("DynamicColumn", () => {
     expect(() => sharedValueColumn(new Uint8Array([0x07, 1, 2]))).toThrow(DecodeError);
   });
 
+  it("bounds the elements of a whole value, not of each array", () => {
+    // Array(Array(Nothing)): 40 inner arrays of 2^20 empty elements, 3 bytes each.
+    const bytes = [0x1e, 0x1e, 0x00, 40];
+    for (let i = 0; i < 40; i++) bytes.push(0x80, 0x80, 0x40);
+    expect(() => decodeSharedValue(new Uint8Array(bytes))).toThrow(DecodeError);
+    expect(() => sharedValueColumn(new Uint8Array(bytes))).toThrow(DecodeError);
+    // One array of 2^20 empty elements is still read.
+    expect(decodeSharedValue(new Uint8Array([0x1e, 0x00, 0x80, 0x80, 0x40]))?.value).toHaveLength(
+      1 << 20,
+    );
+  });
+
+  it("charges a default by its width", () => {
+    // Array(Nullable(FixedString(2^20))): 50 NULLs, a byte each, each a 1 MiB default in Native.
+    const nulls = [0x1e, 0x23, 0x16, 0x80, 0x80, 0x40, 50, ...new Array(50).fill(1)];
+    expect(() => sharedValueColumn(new Uint8Array(nulls))).toThrow(DecodeError);
+    // Array(JSON(a FixedString(2^20))): 50 rows without the typed path, a byte each.
+    const json = [0x1e, 0x30, 0, 0x80, 0x08, 0x20, 1, 1, 0x61, 0x16, 0x80, 0x80, 0x40, 0, 0];
+    json.push(50, ...new Array(50).fill(0));
+    expect(() => sharedValueColumn(new Uint8Array(json))).toThrow(DecodeError);
+    // Many NULLs of a narrow type are read: Array(Nullable(Int64)) of 500000 NULLs.
+    const many = [0x1e, 0x23, 0x0a, 0xa0, 0xc2, 0x1e, ...new Array(500_000).fill(1)];
+    expect(sharedValueColumn(new Uint8Array(many))?.at(0)).toHaveLength(500_000);
+    // A few NULLs of a narrow type are read.
+    expect(sharedValueColumn(new Uint8Array([0x1e, 0x23, 0x16, 4, 3, 1, 1, 1]))?.at(0)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it("bounds the depth of Dynamic values inside Dynamic values", () => {
+    const bytes: number[] = [];
+    for (let i = 0; i < 100_000; i++) bytes.push(0x2b, 0x20); // Dynamic holding a Dynamic ...
+    bytes.push(0x00); // ... holding NULL
+    expect(() => decodeSharedValue(new Uint8Array(bytes))).toThrow(DecodeError);
+    expect(() => sharedValueColumn(new Uint8Array(bytes))).toThrow(DecodeError);
+  });
+
   it("keeps a bounded cache of the columns it reads shared values with", () => {
     for (let n = 1; n <= 100; n++) {
       // FixedString(n): a new type each time.
