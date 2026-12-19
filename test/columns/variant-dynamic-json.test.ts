@@ -358,6 +358,10 @@ describe("DynamicColumn", () => {
     for (let i = 0; i < 40; i++) bytes.push(0x80, 0x80, 0x40);
     expect(() => decodeSharedValue(new Uint8Array(bytes))).toThrow(DecodeError);
     expect(() => sharedValueColumn(new Uint8Array(bytes))).toThrow(DecodeError);
+    // Array(Tuple(Nothing x 20)): 2^20 elements of 20 empty fields each.
+    const tuples = [0x1e, 0x1f, 20, ...new Array(20).fill(0x00), 0x80, 0x80, 0x40];
+    expect(() => decodeSharedValue(new Uint8Array(tuples))).toThrow(DecodeError);
+    expect(() => sharedValueColumn(new Uint8Array(tuples))).toThrow(DecodeError);
     // One array of 2^20 empty elements is still read.
     expect(decodeSharedValue(new Uint8Array([0x1e, 0x00, 0x80, 0x80, 0x40]))?.value).toHaveLength(
       1 << 20,

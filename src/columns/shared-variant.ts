@@ -243,9 +243,19 @@ function spend(b: Budget, n: number): void {
 const noBytes = (t: TypeNode): boolean =>
   t.name === "Nothing" || (t.name === "Tuple" && t.args.every((a) => noBytes(argNode(a))));
 
+/** The slots one value of `t` fills: one, or one per field of a Tuple, however deep. */
+const slots = (t: TypeNode): number =>
+  t.name === "Tuple"
+    ? Math.max(
+        1,
+        t.args.reduce((n, a) => n + slots(argNode(a)), 0),
+      )
+    : 1;
+
 /**
  * Reads an Array or Map element count. Each element of `types` takes at least a byte, so a count
- * past the bytes left cannot be real, unless they all take none; every element spends from `b`.
+ * past the bytes left cannot be real, unless they all take none; every element spends from `b`
+ * the slots it fills, so a Tuple of many empty fields counts each one.
  */
 function count(r: ByteReader, b: Budget, types: TypeNode[]): number {
   const n = r.uvarint();
@@ -254,7 +264,7 @@ function count(r: ByteReader, b: Budget, types: TypeNode[]): number {
       `binary value has ${n} elements, more than its ${r.remaining()} bytes hold`,
     );
   }
-  spend(b, n);
+  spend(b, n * types.reduce((m, t) => m + slots(t), 0));
   return n;
 }
 
