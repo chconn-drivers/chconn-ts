@@ -239,18 +239,36 @@ function spend(b: Budget, n: number): void {
   b.left -= n;
 }
 
+/**
+ * Memoizes `f` per type node: a value's type is read once, but Array and Map counts ask about
+ * their element type once per array, and a Tuple's fields can be many.
+ */
+function perType<T>(f: (t: TypeNode) => T): (t: TypeNode) => T {
+  const known = new WeakMap<TypeNode, T>();
+  return (t) => {
+    let v = known.get(t);
+    if (v === undefined) {
+      v = f(t);
+      known.set(t, v);
+    }
+    return v;
+  };
+}
+
 /** Whether a binary value of type `t` has no bytes. */
-const noBytes = (t: TypeNode): boolean =>
-  t.name === "Nothing" || (t.name === "Tuple" && t.args.every((a) => noBytes(argNode(a))));
+const noBytes: (t: TypeNode) => boolean = perType(
+  (t) => t.name === "Nothing" || (t.name === "Tuple" && t.args.every((a) => noBytes(argNode(a)))),
+);
 
 /** The slots one value of `t` fills: one, or one per field of a Tuple, however deep. */
-const slots = (t: TypeNode): number =>
+const slots: (t: TypeNode) => number = perType((t) =>
   t.name === "Tuple"
     ? Math.max(
         1,
         t.args.reduce((n, a) => n + slots(argNode(a)), 0),
       )
-    : 1;
+    : 1,
+);
 
 /**
  * Reads an Array or Map element count. Each element of `types` takes at least a byte, so a count

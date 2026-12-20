@@ -387,6 +387,18 @@ describe("DynamicColumn", () => {
     ]);
   });
 
+  it("does not walk an element type for every array it reads", () => {
+    // Array(Array(Tuple(Nothing x 32768))) of 65536 empty arrays: about 100 KB.
+    const bytes = [0x1e, 0x1e, 0x1f, 0x80, 0x80, 0x02, ...new Array(1 << 15).fill(0x00)];
+    bytes.push(0x80, 0x80, 0x04, ...new Array(1 << 16).fill(0));
+    const data = new Uint8Array(bytes);
+    for (const read of [decodeSharedValue, sharedValueColumn]) {
+      const start = performance.now();
+      read(data);
+      expect(performance.now() - start).toBeLessThan(1000);
+    }
+  });
+
   it("bounds the depth of Dynamic values inside Dynamic values", () => {
     const bytes: number[] = [];
     for (let i = 0; i < 100_000; i++) bytes.push(0x2b, 0x20); // Dynamic holding a Dynamic ...
