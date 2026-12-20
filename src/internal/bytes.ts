@@ -4,6 +4,7 @@ export { NeedMoreData };
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const bomDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export class ByteReader {
   offset: number;
@@ -105,6 +106,11 @@ export class ByteReader {
 
   string(): string {
     return decoder.decode(this.stringBytes());
+  }
+
+  /** `string()` keeping a leading byte order mark, which names such as JSON paths may start with. */
+  stringWithBom(): string {
+    return bomDecoder.decode(this.stringBytes());
   }
 
   stringBytes(): Uint8Array {

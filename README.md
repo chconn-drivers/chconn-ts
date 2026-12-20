@@ -38,7 +38,7 @@ Source and issues: [github.com/vahid-sohrabloo/chconn-ts](https://github.com/vah
 - Offline columns for the v1 type set (integers, strings, dates, UUID, IP, enums, Nullable, Array, Map, Tuple, LowCardinality, Decimal, and Nothing, the type of `NULL`, `[]` and `map()`), with `createColumn(type)` to build one from a type string.
 - `NativeWriter` and `NativeReader` for the ClickHouse Native format, over any chunked byte source or sink.
 - 64-bit and wider integers are always `bigint`.
-- Not supported yet: `Variant`, `Dynamic`, `JSON` and `AggregateFunction`. A result with one of them throws `UnsupportedTypeError` naming the type.
+- Not supported yet: `AggregateFunction`. A result with it throws `UnsupportedTypeError` naming the type.
 
 The types added in 0.1.0 map as follows. Each column's `type` is the server's type string, alias included.
 
@@ -53,6 +53,16 @@ The types added in 0.1.0 map as follows. Each column's `type` is the server's ty
 | `Ring`, `LineString` | `ArrayColumn` of `Point` | `[x, y][]` |
 | `MultiLineString`, `Polygon`, `MultiPolygon` | `ArrayColumn` of the type one level down | nested arrays of points |
 | `Tuple()` | `TupleColumn` with no elements | `[]` |
+
+`Variant`, `Dynamic` and `JSON` map as follows. They need no setting on 25.8, 26.3 or 26.8, and cannot be `Nullable`.
+
+| ClickHouse type | Column | Value (`at`, `append`) |
+| --- | --- | --- |
+| `Variant(T1, ..., Tn)` | `VariantColumn` (`variants`, sorted by type name as the server orders them) | `{ type, value }` or `null`; `append` picks the variant by `type` (any spelling the type parser reads), RangeError for a type it does not have. `valueAt(i)` is the value alone. Like the server, a Variant cannot hold `Nullable`, `LowCardinality(Nullable)`, `Variant`, `Dynamic` or `Nothing`, nor a type twice |
+| `Dynamic`, `Dynamic(max_types=N)` | `DynamicColumn` | as Variant; `append` of a new type adds a column for it (RangeError for the types a Variant cannot hold, and past 254 types in one block: the server's shared variant is not written). Values the server keeps in the shared variant read as their own type, `JSON` and `Dynamic` included; one of a type chconn cannot read (`AggregateFunction`) throws `UnsupportedTypeError` |
+| `JSON`, `JSON(a.b UInt32, max_dynamic_paths=N, SKIP ...)` | `JsonColumn` | a nested object (`{ a: { b: 1 } }`), values as their columns read them (a Variant or Dynamic path as its bare value); NULL and absent paths are left out. `append` flattens nested plain objects: a typed path takes the value as its column does; another leaf is a string (String), boolean (Bool), integer (Int64; UInt64 from 2^63 to 2^64 - 1; a larger number is Float64, a larger bigint a RangeError), other number (Float64), `Date` (DateTime64(3)) or an array of these (`Array(T)` of the elements' common type: integers with other numbers are Float64, an empty array is `Array(String)`, any other mix, `null` or an object in an array is a RangeError); `null` and `undefined` leave the path out. A path given twice, or a value where a typed path continues, is a RangeError. `SKIP REGEXP` is matched as a JavaScript RegExp. `at` merges paths `a` and `a.b` into one object (the value of `a` is lost); the server keeps both and prints the key twice. A key's own dots: with the server's `json_type_escape_dots_in_keys = 1` a key `a.b` is the path `a%2Eb`, which `at` returns as is and `append` takes as is (the server prints it as `a.b` under that setting) |
+
+The server's flattened serialization (`output_format_native_use_flattened_dynamic_and_json_serialization = 1`) and JSON as a string (`output_format_native_write_json_as_string = 1`) throw `DecodeError`; leave both off.
 
 `Time` and `Time64` need `enable_time_time64_type = 1` on servers where it is off by default (it is on in 26.2 and 26.8). `Nullable(Point)` and other Nullable tuples need the server's `enable_nullable_tuple_type = 1` on 26.8, or `allow_experimental_nullable_tuple_type = 1` on 26.3 (26.2 has neither); the geo types that are arrays cannot be Nullable.
 
@@ -267,7 +277,7 @@ What's supported:
 - `createClient` with `url` (and its parameters), `username`, `password`, `database`, `application`, `clickhouse_settings`, `compression` (`request` and `response`: `true`, `false` or `{ codec: 'zstd' }`), `request_timeout`, `max_open_connections`, `keep_alive` (`enabled`, `idle_socket_ttl`), `http_headers`, `session_id`, `role`, `pathname`, `json` and `log`.
 - `query()` with `ResultSet` (`text`, `json`, `stream`, `close`, `query_id`, `response_headers`), `insert()` from arrays, objects and Node `Readable` streams, `command()`, `exec()`, `ping()` and `close()`.
 - Over TCP: `query()` in `JSON`, `JSONCompact`, `JSONEachRow`, `JSONCompactEachRow` and `JSONObjectEachRow`; `insert()` from in-memory values (arrays and objects), in any format the official client accepts them in (the JSON formats); `exec()` of statements that return no data.
-- Not over TCP yet (use HTTP for now): results with `Variant`, `Dynamic`, `JSON` or `AggregateFunction` throw chconn's `UnsupportedTypeError`.
+- Not over TCP yet (use HTTP for now): results with `AggregateFunction` throw chconn's `UnsupportedTypeError`. `Variant`, `Dynamic` and `JSON` render as the server prints them.
 
 Where it differs from the official client, by design:
 

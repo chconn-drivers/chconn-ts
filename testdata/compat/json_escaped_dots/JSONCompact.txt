@@ -1,0 +1,27 @@
+{
+	"meta":
+	[
+		{
+			"name": "j",
+			"type": "JSON"
+		},
+		{
+			"name": "shared",
+			"type": "JSON(max_dynamic_paths=0)"
+		}
+	],
+
+	"data":
+	[
+		[{"a.b":1,"a":{"b":2},"c":{"d.e":"x"}}, {"p.q":[1],"r":"s"}]
+	],
+
+	"rows": 1,
+
+	"statistics":
+	{
+		"elapsed": 0.000769241,
+		"rows_read": 1,
+		"bytes_read": 1
+	}
+}

@@ -27,6 +27,7 @@ const FLAGS = {
   output_format_json_quote_64bit_floats: "quote64bitFloats",
   output_format_json_quote_denormals: "quoteDenormals",
   output_format_json_named_tuples_as_objects: "namedTuplesAsObjects",
+  json_type_escape_dots_in_keys: "escapeDotsInKeys",
 } as const;
 
 /** Output settings the renderer follows only at these values (ClickHouse 26.8's defaults). */
@@ -79,6 +80,7 @@ export function jsonOutputDefaults(
   serverTimezone: string,
 ): JsonOutputDefaults {
   const d: JsonOutputDefaults = {
+    escapeDotsInKeys: false,
     quote64bit: false,
     quoteDecimals: false,
     quote64bitFloats: false,

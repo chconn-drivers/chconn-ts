@@ -1,0 +1,769 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import type { Column } from "../../src/columns/column.js";
+import { DynamicColumn } from "../../src/columns/dynamic.js";
+import { createColumn } from "../../src/columns/factory.js";
+import { inferJsonValue, JsonColumn } from "../../src/columns/json.js";
+import { Int64Column, UInt8Column } from "../../src/columns/numeric.js";
+import {
+  decodeSharedValue,
+  sharedScratchSize,
+  sharedValueColumn,
+} from "../../src/columns/shared-variant.js";
+import { StringColumn } from "../../src/columns/string.js";
+import { formatType, parseType } from "../../src/columns/type-parser.js";
+import { VariantColumn } from "../../src/columns/variant.js";
+import { DecodeError, UnsupportedTypeError } from "../../src/errors.js";
+import { NativeReader, NativeWriter } from "../../src/format/index.js";
+import { ByteReader, ByteWriter } from "../../src/internal/bytes.js";
+
+/** Writes prefix and data, reads them into a fresh column of the same type. */
+function roundTrip<T>(col: Column<T>): { bytes: Uint8Array; out: Column<T> } {
+  const w = new ByteWriter();
+  col.writePrefix(w);
+  col.encode(w);
+  const bytes = w.finish().slice();
+  const out = createColumn(col.type) as Column<T>;
+  const r = new ByteReader(bytes);
+  out.readPrefix(r);
+  out.decode(r, col.length);
+  expect(r.remaining()).toBe(0);
+  return { bytes, out };
+}
+
+const all = <T>(c: Column<T>): T[] => Array.from({ length: c.length }, (_, i) => c.at(i));
+
+const u64 = (n: number): number[] => [n, 0, 0, 0, 0, 0, 0, 0];
+const str = (s: string): number[] => [s.length, ...Buffer.from(s)];
+
+describe("type parser: Variant, Dynamic and JSON arguments", () => {
+  it.each([
+    "Dynamic(max_types=5)",
+    "Variant(Array(UInt8), Int64, String)",
+    "JSON(max_dynamic_types=3, max_dynamic_paths=10, `a.c` String, b UInt8, SKIP `x.y`, SKIP REGEXP 'z.*')",
+    "JSON(`a b.c` UInt8)",
+    "Array(JSON(a Tuple(b Int8)))",
+  ])("round-trips the server's %s", (t) => {
+    expect(formatType(parseType(t))).toBe(t);
+  });
+
+  it("reads dotted and quoted JSON paths and SKIPs", () => {
+    expect(parseType("JSON(a.`b c`.d UInt8, SKIP a.b, SKIP REGEXP 'x')").args).toEqual([
+      { kind: "named", name: "a.b c.d", node: { name: "UInt8", args: [] } },
+      { kind: "skip", regexp: false, value: "a.b" },
+      { kind: "skip", regexp: true, value: "x" },
+    ]);
+  });
+
+  it.each([
+    "JSON(`SKIP` UInt8)",
+    "JSON(`skip` UInt8)",
+    "JSON(`Skip` UInt8, SKIP SKIP)",
+    "JSON(REGEXP UInt8)",
+    "JSON(max_dynamic_paths UInt8)",
+    "JSON(`SKIP.x` UInt8)",
+    "JSON(`a b` UInt8)",
+    "JSON(`1a` UInt8)",
+  ])("keeps the server's %s, whose path names look like keywords", (t) => {
+    expect(formatType(parseType(t))).toBe(t);
+    expect(createColumn(t).type).toBe(t);
+    expect(parseType(t).args[0]?.kind).toBe("named");
+  });
+
+  it("reads SKIP and REGEXP in any case, as the server does", () => {
+    expect(formatType(parseType("JSON(skip a.b, Skip regexp 'x')"))).toBe(
+      "JSON(SKIP `a.b`, SKIP REGEXP 'x')",
+    );
+  });
+
+  it("keeps SKIP a plain name outside JSON", () => {
+    expect(parseType("Tuple(SKIP String)").args).toEqual([
+      { kind: "named", name: "SKIP", node: { name: "String", args: [] } },
+    ]);
+  });
+});
+
+describe("createColumn for Variant, Dynamic and JSON", () => {
+  it("sorts Variant variants by type name", () => {
+    const c = createColumn("Variant(UInt8, String, Array(UInt8))") as VariantColumn;
+    expect(c).toBeInstanceOf(VariantColumn);
+    expect(c.type).toBe("Variant(Array(UInt8), String, UInt8)");
+    expect(c.variants.map((v) => v.type)).toEqual(["Array(UInt8)", "String", "UInt8"]);
+  });
+
+  it("writes JSON types in the server's canonical order", () => {
+    expect(createColumn("JSON").type).toBe("JSON");
+    expect(createColumn("JSON(b UInt8, a.c String, SKIP x.y, max_dynamic_paths=10)").type).toBe(
+      "JSON(max_dynamic_paths=10, `a.c` String, b UInt8, SKIP `x.y`)",
+    );
+    expect(createColumn("Dynamic(max_types=3)")).toBeInstanceOf(DynamicColumn);
+  });
+
+  it.each([
+    "Nullable(Variant(String))",
+    "Nullable(Dynamic)",
+    "Nullable(JSON)",
+    "LowCardinality(Dynamic)",
+    "Variant()",
+    "Dynamic(5)",
+    "Dynamic(max_paths=5)",
+    "JSON(max_types=1)",
+    "JSON(UInt8)",
+    "Variant(Nullable(String))",
+    "Variant(LowCardinality(Nullable(String)))",
+    "Variant(String, Variant(UInt8))",
+    "Variant(Dynamic)",
+    "Variant(Nothing)",
+    "Variant(String, String)",
+    "Variant(String, Array(UInt8), Array(UInt8))",
+    "Dynamic(max_types=255)",
+    "Dynamic(max_types=-1)",
+    "JSON(max_dynamic_types=255)",
+    "JSON(max_dynamic_paths=10001)",
+    "JSON(max_dynamic_paths=-1)",
+    "JSON(a UInt8, a String)",
+    "JSON(a UInt8, `a` String)",
+  ])("rejects %s with DecodeError", (t) => {
+    expect(() => createColumn(t)).toThrow(DecodeError);
+  });
+});
+
+describe("VariantColumn", () => {
+  it("appends by type name, in any spelling the parser reads", () => {
+    const c = createColumn("Variant(String, Int64, Array(UInt8))") as VariantColumn;
+    c.append({ type: "Int64", value: -2n });
+    c.append(null);
+    c.append({ type: "Array( UInt8 )", value: [1, 2] });
+    c.append({ type: "String", value: "s" });
+    expect(all(c)).toEqual([
+      { type: "Int64", value: -2n },
+      null,
+      { type: "Array(UInt8)", value: [1, 2] },
+      { type: "String", value: "s" },
+    ]);
+    expect(c.valueAt(0)).toBe(-2n);
+    expect(c.valueAt(1)).toBeNull();
+    expect([...c.discriminators]).toEqual([1, 255, 0, 2]);
+    expect(() => c.append({ type: "UInt8", value: 1 })).toThrow(RangeError);
+    expect(() => c.append({ type: "Int64", value: "x" })).toThrow();
+    expect(c.length).toBe(4);
+    expect(c.variants.map((v) => v.length)).toEqual([1, 1, 1]);
+  });
+
+  it("round-trips through prefix and data", () => {
+    const c = createColumn("Variant(String, Array(LowCardinality(String)))") as VariantColumn;
+    c.append({ type: "Array(LowCardinality(String))", value: ["a", "a", "b"] });
+    c.append({ type: "String", value: "x" });
+    c.appendDefault();
+    const { bytes, out } = roundTrip(c);
+    expect(all(out)).toEqual(all(c));
+    // Basic discriminators mode, then the LowCardinality keys version.
+    expect([...bytes.subarray(0, 16)]).toEqual([...u64(0), ...u64(1)]);
+  });
+
+  it("truncates its variants with its rows", () => {
+    const c = new VariantColumn([new UInt8Column(), new StringColumn()]);
+    c.append({ type: "UInt8", value: 1 });
+    c.append({ type: "String", value: "a" });
+    c.append(null);
+    c.append({ type: "String", value: "b" });
+    c.truncate(2);
+    expect(all(c)).toEqual([
+      { type: "UInt8", value: 1 },
+      { type: "String", value: "a" },
+    ]);
+    expect(c.variants.map((v) => v.length)).toEqual([1, 1]);
+    c.reset();
+    expect(c.length).toBe(0);
+  });
+
+  it("rejects a discriminator past its variants and the compact mode", () => {
+    const c = new VariantColumn([new UInt8Column()]);
+    const r = new ByteReader(new Uint8Array([1, 7]));
+    expect(() => c.decode(r, 2)).toThrow(DecodeError);
+    expect(r.offset).toBe(0);
+    expect(() => c.readPrefix(new ByteReader(new Uint8Array(u64(1))))).toThrow(/mode 1/);
+  });
+});
+
+describe("DynamicColumn", () => {
+  it("makes a column for each new type and keeps the server's order", () => {
+    const c = createColumn("Dynamic") as DynamicColumn;
+    c.append({ type: "String", value: "a" });
+    c.append({ type: "Int64", value: 1n });
+    c.append(null);
+    c.append({ type: "Array(Nullable(Int8))", value: [null, 1] });
+    c.append({ type: "String", value: "b" });
+    expect(c.variant.variants.map((v) => v.type)).toEqual([
+      "Array(Nullable(Int8))",
+      "Int64",
+      "SharedVariant",
+      "String",
+    ]);
+    expect(all(c)).toEqual([
+      { type: "String", value: "a" },
+      { type: "Int64", value: 1n },
+      null,
+      { type: "Array(Nullable(Int8))", value: [null, 1] },
+      { type: "String", value: "b" },
+    ]);
+    expect(c.valueAt(1)).toBe(1n);
+    expect(() => c.append({ type: "NoSuchType", value: 1 })).toThrow(RangeError);
+    expect(() => c.append({ type: "SharedVariant", value: 1 })).toThrow(RangeError);
+    // Types the server does not allow inside a Variant.
+    for (const type of [
+      "Nullable(Int32)",
+      "LowCardinality(Nullable(String))",
+      "Variant(String)",
+      "Dynamic",
+      "Nothing",
+    ]) {
+      expect(() => c.append({ type, value: null })).toThrow(RangeError);
+    }
+    expect(c.variant.variants).toHaveLength(4);
+    const { bytes, out } = roundTrip(c);
+    expect(all(out)).toEqual(all(c));
+    // V1, max types, the types, then Variant's mode.
+    expect([...bytes.subarray(0, 11)]).toEqual([...u64(1), 3, 3, 21]);
+  });
+
+  it("reads V2 prefixes and rejects the flattened one", () => {
+    // Variant(Int8, SharedVariant): rows Int8 -2, then NULL.
+    const v2 = [...u64(2), 1, ...str("Int8"), ...u64(0), 0, 255, 0xfe];
+    const c = new DynamicColumn();
+    const r = new ByteReader(new Uint8Array(v2));
+    c.readPrefix(r);
+    c.decode(r, 2);
+    expect(all(c)).toEqual([{ type: "Int8", value: -2 }, null]);
+    expect(() => c.readPrefix(new ByteReader(new Uint8Array(u64(3))))).toThrow(/flattened/);
+  });
+
+  it("reads values from the shared variant", () => {
+    // No types of its own: every row is in the shared variant.
+    const values: number[][] = [
+      [0x0a, ...[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]],
+      [0x15, ...str("hi")],
+      [0x1e, 0x23, 0x09, 2, 0, 5, 0, 0, 0, 1],
+      [0x2c, ...str("Point"), ...[0, 0, 0, 0, 0, 0, 0xf8, 0x3f], ...[0, 0, 0, 0, 0, 0, 0, 0]],
+      [0x17, 1, ...str("a"), 0xff, 0xff],
+      [0x12, ...str("UTC"), 1, 0, 0, 0],
+      [0x22, 0x06, 3, 0, 0, 0, 0, 0, 0, 0],
+      [0x2a, 2, 0x09, 0x15, 0, 7, 0, 0, 0],
+      [0x20, 2, ...str("x"), 0x01, ...str("y"), 0x2d, 9, 1],
+      [0x27, 0x15, 0x02, 1, ...str("k"), 4, 0],
+      [0x16, 2, 0x61, 0x62],
+      [0x19, 9, 2, 0x83, 0xff, 0xff, 0xff],
+      [0x00],
+    ];
+    const w = new ByteWriter();
+    w.bytes(new Uint8Array([...u64(1), 0, 0, ...u64(0)]));
+    w.bytes(new Uint8Array(values.length)); // every row is variant 0, the SharedVariant
+    for (const v of values) w.bytes(new Uint8Array([v.length, ...v]));
+    const c = new DynamicColumn();
+    const r = new ByteReader(w.finish().slice());
+    c.readPrefix(r);
+    c.decode(r, values.length);
+    expect(r.remaining()).toBe(0);
+    expect(all(c)).toEqual([
+      { type: "Int64", value: -2n },
+      { type: "String", value: "hi" },
+      { type: "Array(Nullable(Int32))", value: [5, null] },
+      { type: "Point", value: [1.5, 0] },
+      { type: "Enum8('a' = -1)", value: "a" },
+      { type: "DateTime('UTC')", value: new Date(1000) },
+      { type: "IntervalDay", value: 3n },
+      { type: "Variant(Int32, String)", value: { type: "Int32", value: 7 } },
+      { type: "Tuple(x UInt8, y Bool)", value: { x: 9, y: true } },
+      { type: "Map(String, UInt16)", value: new Map([["k", 4]]) },
+      { type: "FixedString(2)", value: new Uint8Array([0x61, 0x62]) },
+      { type: "Decimal(9, 2)", value: "-1.25" },
+      null,
+    ]);
+    // Read back unchanged.
+    expect(all(roundTrip(c).out)).toEqual(all(c));
+  });
+
+  it("throws UnsupportedTypeError for a shared value of a type it cannot read", () => {
+    expect(() => decodeSharedValue(new Uint8Array([0x25, 0]))).toThrow(UnsupportedTypeError);
+    expect(() => decodeSharedValue(new Uint8Array([0x25, 0]))).toThrow(/AggregateFunction/);
+    expect(() => decodeSharedValue(new Uint8Array([0x0a, 1]))).toThrow(DecodeError);
+  });
+
+  it("reads JSON and Dynamic values in the shared variant and in JSON shared data", async () => {
+    // From 26.8: JSON(max_dynamic_paths=0) with Array(JSON) and Int64 paths in shared data, a
+    // Map(String, Dynamic) and a JSON(t UInt8) in Dynamic(max_types=0) shared variants.
+    const server = new Uint8Array(readFileSync("testdata/native/shared_json_dynamic.native"));
+    const chunks: Uint8Array[] = [];
+    const writer = new NativeWriter({ write: (c) => void chunks.push(c.slice()) });
+    const got: unknown[][] = [];
+    for await (const b of new NativeReader([server])) {
+      for (let i = 0; i < b.rows; i++) got.push(b.columns.map((c) => c.at(i)));
+      await writer.writeBlock(
+        Object.fromEntries(b.names.map((n, i) => [n, b.columns[i]])) as never,
+      );
+    }
+    expect(Buffer.concat(chunks)).toEqual(Buffer.from(server));
+    expect(got).toEqual([
+      [
+        { a: [{ b: 1n }, { c: ["x"] }], d: { e: 1n } },
+        {
+          type: "Map(String, Dynamic)",
+          value: new Map<string, unknown>([
+            ["k", { type: "String", value: "v" }],
+            ["n", null],
+          ]),
+        },
+        { type: "JSON(max_dynamic_paths=0, t UInt8)", value: { t: 5, u: "w" } },
+      ],
+    ]);
+  });
+
+  it("names a binary Dynamic or JSON type as the server does", () => {
+    // Dynamic(max_types=32) is the default; so are JSON's 1024 paths and 32 types.
+    const v = (bytes: number[]) => decodeSharedValue(new Uint8Array(bytes))?.type;
+    expect(v([0x1e, 0x2b, 0x20, 0])).toBe("Array(Dynamic)");
+    expect(v([0x1e, 0x2b, 0x05, 0])).toBe("Array(Dynamic(max_types=5))");
+    expect(v([0x1e, 0x30, 0, 0x80, 0x08, 0x20, 0, 0, 0, 0])).toBe("Array(JSON)");
+    expect(v([0x1e, 0x30, 0, 0x80, 0x02, 0x10, 0, 1, ...str("a.b"), 1, ...str("x"), 0])).toBe(
+      "Array(JSON(max_dynamic_types=16, max_dynamic_paths=256, SKIP `a.b`, SKIP REGEXP 'x'))",
+    );
+  });
+
+  it("keeps a typed JSON path's object with type and value keys as it is", () => {
+    // JSON(t Tuple(type String, value UInt8)) holding {"t":{"type":"x","value":2}}.
+    const json = [0x30, 0, 0x80, 0x08, 0x20, 1, ...str("t"), 0x20, 2, ...str("type"), 0x15];
+    const bytes = [...json, ...str("value"), 0x01, 0, 0, 1, ...str("t"), ...str("x"), 2];
+    expect(decodeSharedValue(new Uint8Array(bytes))?.value).toEqual({ t: { type: "x", value: 2 } });
+  });
+
+  it("rejects an array count no value could have, and bytes after the value", () => {
+    const huge = [0x80, 0x80, 0x80, 0x80, 0x80, 0x20]; // 2^40
+    for (const bytes of [
+      [0x1e, 0x1f, 0, ...huge], // Array(Tuple()): elements of no bytes
+      [0x1e, 0x00, ...huge], // Array(Nothing)
+      [0x27, 0x1f, 0, 0x1f, 0, ...huge], // Map(Tuple(), Tuple())
+      [0x1e, 0x07, 5, 1], // Array(Int8): 5 elements, 1 byte
+    ]) {
+      expect(() => decodeSharedValue(new Uint8Array(bytes))).toThrow(DecodeError);
+      expect(() => sharedValueColumn(new Uint8Array(bytes))).toThrow(DecodeError);
+    }
+    expect(decodeSharedValue(new Uint8Array([0x1e, 0x1f, 0, 3]))?.value).toEqual([[], [], []]);
+    expect(sharedValueColumn(new Uint8Array([0x07, 1]))?.at(0)).toBe(1);
+    expect(() => sharedValueColumn(new Uint8Array([0x07, 1, 2]))).toThrow(DecodeError);
+  });
+
+  it("bounds the elements of a whole value, not of each array", () => {
+    // Array(Array(Nothing)): 40 inner arrays of 2^20 empty elements, 3 bytes each.
+    const bytes = [0x1e, 0x1e, 0x00, 40];
+    for (let i = 0; i < 40; i++) bytes.push(0x80, 0x80, 0x40);
+    expect(() => decodeSharedValue(new Uint8Array(bytes))).toThrow(DecodeError);
+    expect(() => sharedValueColumn(new Uint8Array(bytes))).toThrow(DecodeError);
+    // Array(Tuple(Nothing x 20)): 2^20 elements of 20 empty fields each.
+    const tuples = [0x1e, 0x1f, 20, ...new Array(20).fill(0x00), 0x80, 0x80, 0x40];
+    expect(() => decodeSharedValue(new Uint8Array(tuples))).toThrow(DecodeError);
+    expect(() => sharedValueColumn(new Uint8Array(tuples))).toThrow(DecodeError);
+    // One array of 2^20 empty elements is still read.
+    expect(decodeSharedValue(new Uint8Array([0x1e, 0x00, 0x80, 0x80, 0x40]))?.value).toHaveLength(
+      1 << 20,
+    );
+  });
+
+  it("charges a default by its width", () => {
+    // Array(Nullable(FixedString(2^20))): 50 NULLs, a byte each, each a 1 MiB default in Native.
+    const nulls = [0x1e, 0x23, 0x16, 0x80, 0x80, 0x40, 50, ...new Array(50).fill(1)];
+    expect(() => sharedValueColumn(new Uint8Array(nulls))).toThrow(DecodeError);
+    // Array(JSON(a FixedString(2^20))): 50 rows without the typed path, a byte each.
+    const json = [0x1e, 0x30, 0, 0x80, 0x08, 0x20, 1, 1, 0x61, 0x16, 0x80, 0x80, 0x40, 0, 0];
+    json.push(50, ...new Array(50).fill(0));
+    expect(() => sharedValueColumn(new Uint8Array(json))).toThrow(DecodeError);
+    // Many NULLs of a narrow type are read: Array(Nullable(Int64)) of 500000 NULLs.
+    const many = [0x1e, 0x23, 0x0a, 0xa0, 0xc2, 0x1e, ...new Array(500_000).fill(1)];
+    expect(sharedValueColumn(new Uint8Array(many))?.at(0)).toHaveLength(500_000);
+    // A few NULLs of a narrow type are read.
+    expect(sharedValueColumn(new Uint8Array([0x1e, 0x23, 0x16, 4, 3, 1, 1, 1]))?.at(0)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it("does not walk an element type for every array it reads", () => {
+    // Array(Array(Tuple(Nothing x 32768))) of 65536 empty arrays: about 100 KB.
+    const bytes = [0x1e, 0x1e, 0x1f, 0x80, 0x80, 0x02, ...new Array(1 << 15).fill(0x00)];
+    bytes.push(0x80, 0x80, 0x04, ...new Array(1 << 16).fill(0));
+    const data = new Uint8Array(bytes);
+    for (const read of [decodeSharedValue, sharedValueColumn]) {
+      const start = performance.now();
+      read(data);
+      expect(performance.now() - start).toBeLessThan(1000);
+    }
+  });
+
+  it("bounds the depth of Dynamic values inside Dynamic values", () => {
+    const bytes: number[] = [];
+    for (let i = 0; i < 100_000; i++) bytes.push(0x2b, 0x20); // Dynamic holding a Dynamic ...
+    bytes.push(0x00); // ... holding NULL
+    expect(() => decodeSharedValue(new Uint8Array(bytes))).toThrow(DecodeError);
+    expect(() => sharedValueColumn(new Uint8Array(bytes))).toThrow(DecodeError);
+  });
+
+  it("keeps a bounded cache of the columns it reads shared values with", () => {
+    for (let n = 1; n <= 100; n++) {
+      // FixedString(n): a new type each time.
+      expect(decodeSharedValue(new Uint8Array([0x16, n, ...new Array(n).fill(0x61)]))?.type).toBe(
+        `FixedString(${n})`,
+      );
+    }
+    expect(sharedScratchSize()).toBeLessThanOrEqual(64);
+  });
+});
+
+describe("JsonColumn", () => {
+  it("infers dynamic path types", () => {
+    expect(
+      [
+        "s",
+        true,
+        -3,
+        1.5,
+        5n,
+        1n << 63n,
+        new Date(0),
+        [1, 2],
+        [1, 2.5],
+        [["a"], []],
+        [],
+        2 ** 63,
+        1e20,
+        -1e20,
+        [1, 2 ** 63],
+        [1n, 1n << 63n],
+        [[1], [2.5]],
+        [[], [1]],
+        [[], []],
+      ].map(inferJsonValue),
+    ).toEqual([
+      { type: "String", value: "s" },
+      { type: "Bool", value: true },
+      { type: "Int64", value: -3n },
+      { type: "Float64", value: 1.5 },
+      { type: "Int64", value: 5n },
+      { type: "UInt64", value: 1n << 63n },
+      { type: "DateTime64(3)", value: new Date(0) },
+      { type: "Array(Int64)", value: [1n, 2n] },
+      { type: "Array(Float64)", value: [1, 2.5] },
+      { type: "Array(Array(String))", value: [["a"], []] },
+      { type: "Array(String)", value: [] },
+      { type: "UInt64", value: 1n << 63n },
+      { type: "Float64", value: 1e20 },
+      { type: "Float64", value: -1e20 },
+      { type: "Array(UInt64)", value: [1n, 1n << 63n] },
+      { type: "Array(UInt64)", value: [1n, 1n << 63n] },
+      { type: "Array(Array(Float64))", value: [[1], [2.5]] },
+      { type: "Array(Array(Int64))", value: [[], [1n]] },
+      { type: "Array(Array(String))", value: [[], []] },
+    ]);
+    for (const bad of [
+      [1, "a"],
+      [null],
+      [{}],
+      [-1, 2 ** 63],
+      [true, 1],
+      1n << 64n,
+      -(1n << 63n) - 1n,
+      Symbol(),
+      new Map(),
+    ]) {
+      expect(() => inferJsonValue(bad)).toThrow(RangeError);
+    }
+  });
+
+  it("reads a SKIP REGEXP JavaScript cannot compile, and refuses appends to it", () => {
+    const t = "JSON(SKIP REGEXP '(?i)foo')";
+    const c = createColumn(t) as JsonColumn;
+    expect(c.type).toBe(t);
+    const w = new ByteWriter();
+    // V1 prefix with no paths, then one row of empty shared data.
+    w.bytes(new Uint8Array([...u64(0), 0, 0, ...u64(0)]));
+    const r = new ByteReader(w.finish().slice());
+    c.readPrefix(r);
+    c.decode(r, 1);
+    expect(c.at(0)).toEqual({});
+    expect(() => c.append({ a: 1 })).toThrow(/SKIP REGEXP '\(\?i\)foo'/);
+    expect(c.length).toBe(1);
+  });
+
+  it("refuses a path given twice, or a path that is also inside a typed path", () => {
+    expect(() => new JsonColumn().append({ a: { b: 1 }, "a.b": 3 })).toThrow(RangeError);
+    const typed = createColumn("JSON(a.b UInt32)") as JsonColumn;
+    expect(() => typed.append({ a: 5 })).toThrow(RangeError);
+    expect(() => typed.append({ a: { b: 1 }, "a.b": 2 })).toThrow(RangeError);
+    expect(typed.length).toBe(0);
+  });
+
+  it("returns typed Variant and Dynamic paths as bare values, as dynamic paths are", () => {
+    const c = createColumn("JSON(v Variant(String, UInt8), d Dynamic)");
+    c.append({ v: { type: "UInt8", value: 3 }, d: { type: "String", value: "s" } });
+    c.append({});
+    expect(all(c)).toEqual([{ v: 3, d: "s" }, {}]);
+  });
+
+  it("flattens objects into typed and dynamic paths and nests them back", () => {
+    const c = createColumn("JSON(a.b UInt32, n Nullable(String), SKIP s, SKIP REGEXP '^r')");
+    c.append({ a: { b: 7, c: "x" }, n: "y", d: [1, 2], s: { t: 1 }, rx: 1, u: undefined });
+    c.append({});
+    c.append({ "a.b": 3, e: { f: { g: false } }, n: null, d: null });
+    expect(all(c)).toEqual([
+      { a: { b: 7, c: "x" }, n: "y", d: [1n, 2n] },
+      { a: { b: 0 } },
+      { a: { b: 3 }, e: { f: { g: false } } },
+    ]);
+    const { out } = roundTrip(c);
+    expect(all(out)).toEqual(all(c));
+    expect(() => c.append([] as unknown as Record<string, unknown>)).toThrow(RangeError);
+  });
+
+  it("adds no variant to an existing path when an append fails", () => {
+    const c = new JsonColumn();
+    c.append({ a: 1 });
+    expect(() => c.append({ a: "s", b: new Date(Number.NaN) })).toThrow();
+    expect(c.length).toBe(1);
+    const w = new ByteWriter();
+    c.writePrefix(w);
+    c.encode(w);
+    // Path a's Dynamic lists only Int64.
+    const bytes = w.finish().slice();
+    const r = new ByteReader(bytes);
+    const out = new JsonColumn();
+    out.readPrefix(r);
+    out.decode(r, 1);
+    expect(out.at(0)).toEqual({ a: 1n });
+    expect(Buffer.from(bytes).includes(Buffer.from("String"))).toBe(false);
+  });
+
+  it("leaves nothing behind when an append fails", () => {
+    const c = new JsonColumn([["t", new Int64Column()]]);
+    c.append({ x: "a" });
+    expect(() => c.append({ y: 1, t: "not a bigint" })).toThrow();
+    expect(() => c.append({ z: [1, "a"] })).toThrow(RangeError);
+    expect(c.length).toBe(1);
+    c.append({ x: "b" });
+    expect(all(roundTrip(c).out)).toEqual([
+      { t: 0n, x: "a" },
+      { t: 0n, x: "b" },
+    ]);
+  });
+
+  it("keeps a __proto__ key as data", () => {
+    const c = new JsonColumn();
+    c.append(JSON.parse('{"__proto__": {"x": 1}}'));
+    const row = c.at(0);
+    expect(Object.getPrototypeOf(row)).toBe(Object.prototype);
+    expect(Object.keys(row)).toEqual(["__proto__"]);
+  });
+
+  it("rejects the string, flattened and unknown serializations", () => {
+    for (const [v, re] of [
+      [1, /string serialization/],
+      [3, /flattened/],
+      [4, /version 4/],
+    ] as const) {
+      expect(() => new JsonColumn().readPrefix(new ByteReader(new Uint8Array(u64(v))))).toThrow(re);
+    }
+  });
+});
+
+describe("Native from ClickHouse 26.8 with Variant, Dynamic and JSON", () => {
+  // SELECT * FROM a MergeTree table over HTTP, FORMAT Native: Variant, Dynamic(max_types=2) with
+  // values in the shared variant, JSON with typed and dynamic paths and shared data, and nested.
+  const server = new Uint8Array(readFileSync("testdata/native/variant_dynamic_json.native"));
+
+  it("decodes, then encodes the same bytes", async () => {
+    const chunks: Uint8Array[] = [];
+    const writer = new NativeWriter({ write: (c) => void chunks.push(c.slice()) });
+    const got: unknown[][] = [];
+    for await (const b of new NativeReader([server])) {
+      for (let i = 0; i < b.rows; i++) got.push(b.columns.map((c) => c.at(i)));
+      await writer.writeBlock(
+        Object.fromEntries(b.names.map((n, i) => [n, b.columns[i]])) as never,
+      );
+    }
+    expect(Buffer.concat(chunks)).toEqual(Buffer.from(server));
+    const s = (value: unknown) => ({ type: "String", value });
+    expect(got).toEqual([
+      [0, null, null, { a: { b: 0 } }, [], { x: 1, y: null }, new Map()],
+      [
+        1,
+        s("hello"),
+        { type: "Int64", value: 42n },
+        { a: { b: 7 }, c: "x", e: [1n, 2n] },
+        [s("a"), null],
+        { x: -1, y: s("s") },
+        new Map([["k", { p: 1n }]]),
+      ],
+      [
+        2,
+        { type: "UInt64", value: 18446744073709551615n },
+        s("text"),
+        { a: { b: 0 }, c: "y", f: 1.5, g: true, h: { i: "deep" } },
+        [{ type: "Int8", value: 5 }],
+        { x: 2, y: { type: "Float64", value: 3.25 } },
+        new Map([
+          ["a", {}],
+          ["b", { q: "z" }],
+        ]),
+      ],
+      [
+        3,
+        { type: "Array(UInt8)", value: [1, 2, 3] },
+        { type: "Array(Int64)", value: [1n, 2n] },
+        { a: { b: 0 } },
+        [],
+        { x: 0, y: { type: "Array(String)", value: ["u"] } },
+        new Map(),
+      ],
+      [
+        4,
+        { type: "UInt64", value: 0n },
+        { type: "Bool", value: true },
+        { a: { b: 0 }, z: -5n },
+        [],
+        { x: 0, y: null },
+        new Map(),
+      ],
+      [
+        5,
+        { type: "UInt64", value: 0n },
+        { type: "Date", value: new Date("2020-01-01T00:00:00Z") },
+        { a: { b: 0 } },
+        [],
+        { x: 0, y: null },
+        new Map(),
+      ],
+    ]);
+  });
+});
+
+describe("Variant, Dynamic and JSON edge cases", () => {
+  const encoded = (c: Column<unknown>): Buffer => {
+    const w = new ByteWriter();
+    c.writePrefix(w);
+    c.encode(w);
+    return Buffer.from(w.finish());
+  };
+
+  it("nests JSON paths in path order, whatever order they were added in", () => {
+    for (const row of [
+      { "a.b": 2, a: 1 },
+      { a: 1, "a.b": 2 },
+    ]) {
+      const c = new JsonColumn();
+      c.append(row);
+      expect(c.at(0)).toEqual({ a: { b: 2n } });
+      expect(roundTrip(c).out.at(0)).toEqual({ a: { b: 2n } });
+    }
+  });
+
+  it("keeps an empty key as an empty path segment, as the server does", () => {
+    const c = new JsonColumn();
+    c.append({ "": { x: 1 }, y: { "": 2 } });
+    expect(encoded(c).includes(Buffer.from("\x02.x"))).toBe(true);
+    expect(roundTrip(c).out.at(0)).toEqual({ "": { x: 1n }, y: { "": 2n } });
+  });
+
+  it("keeps a JSON path's leading byte order mark", () => {
+    const c = new JsonColumn();
+    c.append({ "﻿a": 1, a: 2 });
+    expect(roundTrip(c).out.at(0)).toEqual({ "﻿a": 1n, a: 2n });
+  });
+
+  it("orders variants and JSON paths by UTF-8 bytes, as the server does", () => {
+    const v = createColumn("Variant(Enum8('\u{10000}' = 1), Enum8('' = 1))") as VariantColumn;
+    expect(v.variants.map((c) => c.type)).toEqual(["Enum8('' = 1)", "Enum8('\u{10000}' = 1)"]);
+    const j = new JsonColumn();
+    j.append({ "\u{10000}": 1, "": 2 });
+    const b = encoded(j);
+    expect(b.indexOf(Buffer.from(""))).toBeLessThan(b.indexOf(Buffer.from("\u{10000}")));
+  });
+
+  it("matches a variant by any alias of its type", () => {
+    const v = createColumn("Variant(Decimal32(2), String)") as VariantColumn;
+    v.append({ type: "Decimal32(2)", value: "1.5" });
+    expect(v.at(0)).toEqual({ type: "Decimal(9, 2)", value: "1.50" });
+    const d = createColumn("Dynamic") as DynamicColumn;
+    d.append({ type: "Decimal32(2)", value: "1.5" });
+    d.append({ type: "Decimal(9, 2)", value: "2.5" });
+    expect(d.variant.variants.map((c) => c.type)).toEqual(["Decimal(9, 2)", "SharedVariant"]);
+    expect(all(roundTrip(d).out)).toEqual(all(d));
+  });
+
+  it("drops the types of earlier blocks when a reset column is appended to", () => {
+    const d = createColumn("Dynamic") as DynamicColumn;
+    d.append({ type: "String", value: "a" });
+    d.reset();
+    d.append({ type: "Int64", value: 1n });
+    expect(d.variant.variants.map((c) => c.type)).toEqual(["Int64", "SharedVariant"]);
+    const j = new JsonColumn();
+    j.append({ a: 1 });
+    j.reset();
+    j.append({ b: 2 });
+    expect(encoded(j).includes(Buffer.from("\x01a"))).toBe(false);
+    expect(roundTrip(j).out.at(0)).toEqual({ b: 2n });
+  });
+
+  it("names types without the server's default settings, and SKIPs sorted", () => {
+    expect(createColumn("Dynamic(max_types=32)").type).toBe("Dynamic");
+    expect(createColumn("JSON(max_dynamic_paths=1024, max_dynamic_types=32, a UInt8)").type).toBe(
+      "JSON(a UInt8)",
+    );
+    expect(createColumn("JSON(SKIP b, SKIP a, SKIP a)").type).toBe("JSON(SKIP a, SKIP b)");
+    expect(createColumn("JSON(SKIP REGEXP 'b', SKIP REGEXP 'a', SKIP z)").type).toBe(
+      "JSON(SKIP z, SKIP REGEXP 'a', SKIP REGEXP 'b')",
+    );
+    // A binary JSON type with typed paths b, a and SKIPs y, x.
+    const t = [0x30, 0, 0x80, 0x08, 0x20, 2, ...str("b"), 0x07, ...str("a"), 0x07];
+    const bytes = [...t, 2, ...str("y"), ...str("x"), 0, 0];
+    expect(decodeSharedValue(new Uint8Array(bytes))?.type).toBe(
+      "JSON(a Int8, b Int8, SKIP x, SKIP y)",
+    );
+  });
+
+  it("infers a numeric array's type from all its elements", () => {
+    expect(inferJsonValue([-1, 2 ** 63, 0.5])).toEqual({
+      type: "Array(Float64)",
+      value: [-1, 2 ** 63, 0.5],
+    });
+    expect(inferJsonValue([-1, 0.5, 2 ** 63]).type).toBe("Array(Float64)");
+    expect(inferJsonValue([[-1], [2 ** 63], [0.5]]).type).toBe("Array(Array(Float64))");
+    expect(() => inferJsonValue([-1, 1, 2 ** 63])).toThrow(RangeError);
+    expect(() => inferJsonValue([1, -1, 2 ** 63])).toThrow(RangeError);
+  });
+
+  it("lays shared Nothing and Point values out as their Native columns", () => {
+    // Array(Nothing) of 2, Tuple(Nothing, Int8), Array(Point) [(1, 2), (3, 4)].
+    const f = (x: number) => [...new Uint8Array(new Float64Array([x]).buffer)];
+    expect(sharedValueColumn(new Uint8Array([0x1e, 0x00, 2]))?.at(0)).toEqual([null, null]);
+    expect(sharedValueColumn(new Uint8Array([0x1f, 2, 0x00, 0x07, 5]))?.at(0)).toEqual([null, 5]);
+    const points = [0x1e, 0x2c, ...str("Point"), 2, ...f(1), ...f(2), ...f(3), ...f(4)];
+    expect(sharedValueColumn(new Uint8Array(points))?.at(0)).toEqual([
+      [1, 2],
+      [3, 4],
+    ]);
+  });
+
+  it("lays out a shared Array(Dynamic) of more types than a Variant holds", () => {
+    const value: number[] = [0x1e, 0x2b, 0x20, 0xff, 0x01]; // Array(Dynamic), 255 elements
+    for (let n = 1; n <= 255; n++) {
+      value.push(
+        0x16,
+        ...(n < 128 ? [n] : [(n & 0x7f) | 0x80, n >> 7]),
+        ...new Array(n).fill(0x61),
+      );
+    }
+    const got = sharedValueColumn(new Uint8Array(value))?.at(0) as { type: string }[];
+    expect(got).toHaveLength(255);
+    expect(got.map((x) => x.type)).toEqual(
+      Array.from({ length: 255 }, (_, i) => `FixedString(${i + 1})`),
+    );
+  });
+});

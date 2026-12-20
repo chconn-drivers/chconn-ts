@@ -1,0 +1,57 @@
+{
+	"meta":
+	[
+		{
+			"name": "n",
+			"type": "UInt8"
+		},
+		{
+			"name": "v",
+			"type": "Variant(Array(Array(Int64)), Date, Float64, Int64, String, Tuple(x Int8, y String))"
+		},
+		{
+			"name": "dv",
+			"type": "Variant(Decimal(18, 2), UUID)"
+		},
+		{
+			"name": "av",
+			"type": "Array(Variant(String, UInt8))"
+		},
+		{
+			"name": "mv",
+			"type": "Map(String, Variant(Array(UInt8), String))"
+		},
+		{
+			"name": "tv",
+			"type": "Tuple(UInt8, Variant(Array(Tuple(UInt8, String)), Int64))"
+		},
+		{
+			"name": "atv",
+			"type": "Array(Variant(Int64, Tuple(UInt8, String)))"
+		},
+		{
+			"name": "lv",
+			"type": "Variant(Int8, LowCardinality(String))"
+		}
+	],
+
+	"data":
+	[
+		[0, null, -1.5, [0,0,null], {"k":[0]}, [0,null], [null], "lc"],
+		[1, -9223372036854775808, null, [1,1,null], {"k":"s"}, [1,[[1,"z"]]], [[1,"w"]], null],
+		[2, [[1,2],[3]], -1.5, [2,2,null], {"k":[2]}, [2,[[2,"z"]]], [null], "lc"],
+		[3, "q\"\\\/é\t", null, [3,3,null], {"k":"s"}, [3,null], [null], null],
+		[4, null, -1.5, [4,4,null], {"k":[4]}, [4,[[4,"z"]]], [[4,"w"]], "lc"],
+		[5, "2020-01-02", null, [5,5,null], {"k":"s"}, [5,[[5,"z"]]], [null], null],
+		[6, {"x":1,"y":"a"}, -1.5, [6,6,null], {"k":[6]}, [6,null], [null], "lc"]
+	],
+
+	"rows": 7,
+
+	"statistics":
+	{
+		"elapsed": 0.00366302,
+		"rows_read": 1,
+		"bytes_read": 1
+	}
+}

@@ -2,6 +2,15 @@
 
 chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a minor version may break the API; a patch version does not.
 
+## Unreleased
+
+### Core (`chconn`)
+
+- **`Variant`, `Dynamic` and `JSON` columns**, read and written over TCP, HTTP and the Native format: `VariantColumn`, `DynamicColumn` and `JsonColumn`, also inside `Array`, `Tuple` and `Map`. A Variant or Dynamic row is `{ type, value }` (or `null`); a JSON row is a nested object. Dynamic values in the shared variant and JSON paths in shared data are read too, `JSON` and `Dynamic` values included. `parseType` reads `name=value` arguments and JSON's dotted paths and `SKIP`s.
+- The flattened Dynamic/JSON serialization (`output_format_native_use_flattened_dynamic_and_json_serialization`) and JSON as a string (`output_format_native_write_json_as_string`) throw `DecodeError` naming the setting.
+- A TCP insert the server refuses after failing to read its data no longer leaves a closed connection idle (a pool would hand it out again): a ping after the exception tells a closed connection from a usable one.
+- `chconn/compat` over TCP renders `Variant`, `Dynamic` and `JSON` in the five JSON formats as the server prints them (it threw `UnsupportedTypeError`), `json_type_escape_dots_in_keys` included.
+
 ## 0.1.0
 
 The first release. A zero-dependency ClickHouse client for TypeScript, ported from the Go driver [chconn](https://github.com/vahid-sohrabloo/chconn). Node.js 24 or later; Bun and Deno run it too. ESM and CommonJS builds, each with type declarations.

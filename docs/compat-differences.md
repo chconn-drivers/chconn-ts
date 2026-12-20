@@ -117,11 +117,12 @@ Every intentional difference between `chconn/compat` and the official client.
     the official client opens a new socket.
   - `stream()` emits one `Row[]` per Native block; a server error mid-result comes after the rows of the blocks
     before it.
-  - Types chconn's core does not decode yet: a result with `Variant`, `Dynamic`, `JSON` or `AggregateFunction`
-    throws chconn's `UnsupportedTypeError` naming the type; over HTTP the official output passes through. Every
-    other type, including `Nothing` (the type of `NULL`, `[]` and `map()`), `Interval*`, `BFloat16`, `Time`,
-    `Time64`, `SimpleAggregateFunction`, the geo types and the empty `Tuple()`, is decoded and rendered as the
-    server prints it.
+  - A result with `AggregateFunction`, which chconn's core does not decode, throws its `UnsupportedTypeError`;
+    over HTTP the official output passes through. Every other type, including `Nothing` (the type of `NULL`,
+    `[]` and `map()`), `Interval*`, `BFloat16`, `Time`, `Time64`, `SimpleAggregateFunction`, the geo types, the
+    empty `Tuple()`, `Variant`, `Dynamic` and `JSON`, is decoded and rendered as the server prints it.
+  - Pretty `JSON` is printed in the layout of 26.3 and 26.8. 25.8 spreads every array over lines and writes a
+    `JSON` column's keys as `"key" : value`; the tokens are the same.
   - A single result block over 256 MiB rejects with chconn's `MaxPendingBytesError` (a `DecodeError`, from the
     root entry; compat has no option for the cap), and the next statement runs. Over HTTP the server's text passes
     through with no cap.

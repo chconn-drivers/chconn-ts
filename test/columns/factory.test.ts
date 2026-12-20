@@ -188,11 +188,11 @@ describe("createColumn", () => {
   describe("errors", () => {
     it("throws UnsupportedTypeError naming the innermost part", () => {
       for (const [t, part] of [
-        ["Variant(String, UInt8)", "Variant"],
-        ["Array(JSON)", "JSON"],
-        ["Map(String, Array(Dynamic))", "Dynamic"],
+        ["Variant(String, Object('json'))", "Object"],
+        ["Array(Object('json'))", "Object"],
+        ["Map(String, Array(AggregateFunction(sum, UInt64)))", "AggregateFunction"],
         ["AggregateFunction(sum, UInt64)", "AggregateFunction"],
-        ["SimpleAggregateFunction(sum, Variant(String, UInt8))", "Variant"],
+        ["SimpleAggregateFunction(sum, Variant(String, Object('json')))", "Object"],
         ["IntervalFortnight", "IntervalFortnight"],
       ] as const) {
         let err: unknown;

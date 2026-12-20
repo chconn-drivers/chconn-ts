@@ -66,6 +66,7 @@ function tcpResult(format: "JSONEachRow" | "JSONCompactEachRow"): ResultSet<type
     format,
     columns,
     defaults: {
+      escapeDotsInKeys: false,
       quote64bit: true,
       quoteDecimals: false,
       quote64bitFloats: false,

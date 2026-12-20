@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import type { Column } from "../../src/columns/column.js";
 import {
   createJsonDocument,
   createJsonRenderer,
@@ -17,11 +18,13 @@ import {
 import { Block } from "../../src/format/block.js";
 import {
   BFloat16Column,
+  createColumn,
   DateTimeColumn,
   Float32Column,
   Float64Column,
   Int64Column,
   IntervalColumn,
+  JsonColumn,
   LowCardinalityColumn,
   MapColumn,
   NativeReader,
@@ -33,6 +36,7 @@ import {
   UInt8Column,
   UInt64Column,
 } from "../../src/index.js";
+import { ByteReader } from "../../src/internal/bytes.js";
 import { referenceFloat32Text } from "./float32-reference.js";
 
 // Fixtures: tools/capture-json-output.mjs (ClickHouse 26.8, server TZ America/New_York).
@@ -84,6 +88,8 @@ describe("JSON text rendering of Native blocks equals ClickHouse 26.8", () => {
       "composite",
       "datetime",
       "decimals",
+      "dynamic",
+      "dynamic_shared",
       "empty",
       "empty_tuple",
       "float32_hard",
@@ -94,6 +100,8 @@ describe("JSON text rendering of Native blocks equals ClickHouse 26.8", () => {
       "header_utf8",
       "integers",
       "intervals",
+      "json",
+      "json_escaped_dots",
       "limit_only",
       "map_keys",
       "misc",
@@ -109,6 +117,9 @@ describe("JSON text rendering of Native blocks equals ClickHouse 26.8", () => {
       "strings",
       "time",
       "totals_extremes",
+      "variant",
+      "vdj_quoted",
+      "vdj_shared_exact",
     ]);
   });
 
@@ -224,6 +235,7 @@ describe("values built from Native blocks equal JSON.parse of the rendered text"
 });
 
 const DEFAULTS: JsonOutputDefaults = {
+  escapeDotsInKeys: false,
   quote64bit: false,
   quoteDecimals: false,
   quote64bitFloats: false,
@@ -403,6 +415,104 @@ describe("named Tuple keys", () => {
     const t = new TupleColumn([u], ["k\uFFFD\uFFFDz"]);
     expect(compile(t, DEFAULTS, true).compact(0)).toBe('{"k\uFFFDz":1}');
     expect(compile(t, DEFAULTS, false).compact(0)).toBe('{"k\uFFFD\uFFFDz":1}');
+  });
+});
+
+describe("Variant, Dynamic and JSON", () => {
+  it("print a JSON path that is both a value and an object as two keys, as the server does", () => {
+    const j = new JsonColumn();
+    j.append({ a: 1, "a.b": 2, "a-c": 3 });
+    const r = compile(j, DEFAULTS, false);
+    expect(r.compact(0)).toBe('{"a":1,"a-c":3,"a":{"b":2}}');
+    expect(r.pretty(0, 3)).toBe(
+      '{\n\t\t\t\t"a": 1,\n\t\t\t\t"a-c": 3,\n\t\t\t\t"a": {\n\t\t\t\t\t"b": 2\n\t\t\t\t}\n\t\t\t}',
+    );
+    expect(r.value(0)).toStrictEqual(JSON.parse(r.compact(0)));
+  });
+
+  it("print an empty JSON object over two lines in pretty JSON, as the server does", () => {
+    const j = new JsonColumn();
+    j.append({});
+    expect(compile(j, DEFAULTS, false).compact(0)).toBe("{}");
+    expect(compile(j, DEFAULTS, false).pretty(0, 3)).toBe("{\n\n\t\t\t}");
+  });
+
+  it("have no text form, which only a Map key would need", () => {
+    const v = createColumn("Variant(String, UInt8)");
+    v.append({ type: "UInt8", value: 1 });
+    expect(() => compile(v, DEFAULTS, false).text(0)).toThrow(RangeError);
+    expect(() => compile(v, DEFAULTS, false).quoted(0)).toThrow(RangeError);
+  });
+
+  /** A Dynamic with no types of its own whose one row is the shared value `value`. */
+  function sharedDynamic(value: number[]): Column<unknown> {
+    const prefix = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const d = createColumn("Dynamic");
+    const r = new ByteReader(new Uint8Array([...prefix, 0, value.length, ...value]));
+    d.readPrefix(r);
+    d.decode(r, 1);
+    return d;
+  }
+
+  it("print shared values exactly as the same values in their own column", () => {
+    const tick = [0x15, 0xcd, 0x5b, 0x07, 0, 0, 0, 0]; // 123456789
+    const cases: [number[], string][] = [
+      // DateTime64(9), and in an Array.
+      [[0x13, 9, ...tick], '"1970-01-01 00:00:00.123456789"'],
+      [[0x1e, 0x13, 6, 1, ...tick], '["1970-01-01 00:02:03.456789"]'],
+      // Strings: valid UTF-8 with U+FFFD, and invalid bytes, also in a Nullable and a Map.
+      [[0x15, 5, 0x61, 0xef, 0xbf, 0xbd, 0x62], '"a\uFFFDb"'],
+      [[0x15, 2, 0xff, 0x41], '"\uFFFDA"'],
+      [[0x23, 0x15, 0, 2, 0xff, 0x41], '"\uFFFDA"'],
+      [[0x27, 0x15, 0x15, 1, 1, 0x6b, 2, 0xff, 0x41], '{"k":"\uFFFDA"}'],
+      // LowCardinality(Nullable(String)) and a Variant inside a Tuple.
+      [[0x1e, 0x26, 0x23, 0x15, 2, 1, 0, 1, 0x78], '[null,"x"]'],
+      [[0x1f, 1, 0x2a, 2, 0x09, 0x15, 1, 1, 0x7a], '["z"]'],
+    ];
+    for (const [value, want] of cases) {
+      expect(
+        compile(sharedDynamic(value), { ...DEFAULTS, timezone: "UTC" }, false).compact(0),
+      ).toBe(want);
+    }
+  });
+
+  it("print JSON keys from their bytes: U+FFFD, invalid UTF-8 and a byte order mark", () => {
+    // V1 prefix with paths "\uFFFD", "\uFFFD\uFFFD", "\uFEFFa", "a" and b 0xFF 0xFE, each Dynamic(Int8).
+    const paths = [
+      [0xef, 0xbf, 0xbd],
+      [0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd],
+      [0xef, 0xbb, 0xbf, 0x61],
+      [0x61],
+      [0x62, 0xff, 0xfe],
+    ];
+    const dyn = [1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 4, ...Buffer.from("Int8"), 0, 0, 0, 0, 0, 0, 0, 0];
+    const bytes = [0, 0, 0, 0, 0, 0, 0, 0, 5, 5];
+    for (const p of paths) bytes.push(p.length, ...p);
+    for (const _ of paths) bytes.push(...dyn);
+    paths.forEach((_, i) => {
+      bytes.push(0, i); // discriminator Int8, value i
+    });
+    bytes.push(0, 0, 0, 0, 0, 0, 0, 0); // no shared data
+    const j = new JsonColumn();
+    const r = new ByteReader(new Uint8Array(bytes));
+    j.readPrefix(r);
+    j.decode(r, 1);
+    expect(r.remaining()).toBe(0);
+    const valid = compile(j, DEFAULTS, true);
+    // Sorted by bytes; JSON and JSONCompact replace the invalid bytes with one U+FFFD.
+    expect(valid.compact(0)).toBe('{"a":3,"b\uFFFD":4,"\uFEFFa":2,"\uFFFD":0,"\uFFFD\uFFFD":1}');
+    expect(compile(j, DEFAULTS, false).compact(0)).toBe(
+      '{"a":3,"b\uFFFD\uFFFD":4,"\uFEFFa":2,"\uFFFD":0,"\uFFFD\uFFFD":1}',
+    );
+  });
+
+  it("print a JSON path's %2E as a dot with json_type_escape_dots_in_keys", () => {
+    const j = new JsonColumn();
+    j.append({ "a%2Eb": 1, x: { "y%2Ez": 2 }, "c%2e": 3 });
+    expect(compile(j, DEFAULTS, false).compact(0)).toBe('{"a%2Eb":1,"c%2e":3,"x":{"y%2Ez":2}}');
+    const r = compile(j, { ...DEFAULTS, escapeDotsInKeys: true }, false);
+    expect(r.compact(0)).toBe('{"a.b":1,"c%2e":3,"x":{"y.z":2}}');
+    expect(r.value(0)).toStrictEqual(JSON.parse(r.compact(0)));
   });
 });
 

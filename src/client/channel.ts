@@ -17,6 +17,8 @@ export interface StatementChannel {
   sendData(columns: Record<string, Column<unknown>>): Promise<void>;
   sendEndOfData(): Promise<void>;
   cancelAndDrain(after?: Promise<unknown>): Promise<void>;
+  /** Ends a statement after an exception that came once data was sent (TCP); never rejects. */
+  endAfterDataError?(signal?: AbortSignal): Promise<void>;
   /**
    * `statement`: the token read from `statement` when the statement began; ending with a token
    * that is no longer current is a no-op (a late end of a cancelled statement).

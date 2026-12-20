@@ -1,0 +1,57 @@
+{
+	"meta":
+	[
+		{
+			"name": "j",
+			"type": "JSON(max_dynamic_paths=1)"
+		},
+		{
+			"name": "d",
+			"type": "Dynamic(max_types=0)"
+		},
+		{
+			"name": "fffd",
+			"type": "Dynamic(max_types=0)"
+		},
+		{
+			"name": "bad",
+			"type": "Dynamic(max_types=0)"
+		},
+		{
+			"name": "abad",
+			"type": "Dynamic(max_types=0)"
+		},
+		{
+			"name": "lc",
+			"type": "Dynamic(max_types=0)"
+		}
+	],
+
+	"data":
+	[
+		{
+			"j": {
+				"a": 1,
+				"s": ["x","y"],
+				"t": "2020-01-01 00:00:00.123456789"
+			},
+			"d": "2020-01-02 03:04:05.123456",
+			"fffd": "a�b",
+			"bad": "�A",
+			"abad": ["�B","ok"],
+			"lc": {
+				"a": 1,
+				"b": "q"
+			}
+		}
+	],
+
+	"rows": 1,
+
+	"statistics":
+	{
+		"elapsed": 0.002821003,
+		"rows_read": 1,
+		"bytes_read": 1
+	}
+}

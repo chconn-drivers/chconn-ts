@@ -1,0 +1,35 @@
+{
+	"meta":
+	[
+		{
+			"name": "j",
+			"type": "JSON"
+		},
+		{
+			"name": "v",
+			"type": "Variant(Decimal(18, 3), String)"
+		},
+		{
+			"name": "d",
+			"type": "Dynamic"
+		},
+		{
+			"name": "i",
+			"type": "Dynamic"
+		}
+	],
+
+	"data":
+	[
+		[{"d":{"e":"1e300"},"f":["0.5","1"],"i":"-1","u":"18446744073709551615"}, "2.5", ["nan","1.5"], "7"]
+	],
+
+	"rows": 1,
+
+	"statistics":
+	{
+		"elapsed": 0.000692335,
+		"rows_read": 1,
+		"bytes_read": 1
+	}
+}

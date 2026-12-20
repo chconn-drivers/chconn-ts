@@ -142,6 +142,20 @@ const QUERIES: { name: string; sql: string; params?: (tuple: typeof TupleParam) 
       [concat(unhex('efbbbf'), 'x')] AS a, concat(unhex('ff'), unhex('efbbbf'), 'y') AS bad`,
   },
   {
+    name: "variant, dynamic, json",
+    sql: `SELECT number AS n,
+      multiIf(n = 0, NULL, n = 1, toInt64(n)::Variant(Int64, String, Tuple(a Int8, b String)),
+        n = 2, 'é"'::Variant(Int64, String, Tuple(a Int8, b String)),
+        (1, 'x')::Variant(Int64, String, Tuple(a Int8, b String))) AS v,
+      multiIf(n = 0, NULL::Dynamic, n = 1, toUInt64(18446744073709551615)::Dynamic,
+        n = 2, [1.5, nan]::Array(Float64)::Dynamic, toDecimal32(2.5, 2)::Dynamic) AS d,
+      multiIf(n = 0, '{}', n = 1, '{"a":{"b":[1,2]},"c":18446744073709551615}',
+        n = 2, '{"x":[{"y":1},{"z":"w"}],"e":1.25}', '{"p":"q","r":[[1],[]]}')
+        ::JSON(a.b Array(Int64), max_dynamic_paths=1) AS j,
+      [v, NULL] AS av
+      FROM numbers(4)`,
+  },
+  {
     name: "rows",
     sql: `SELECT number AS n, toString(number) AS s, toDateTime(number * 86400 * 40) AS dt,
       [toInt64(number)] AS ai, if(number % 2 = 0, NULL, number) AS nn FROM numbers(7)`,

@@ -64,7 +64,7 @@ export const DATETIME64_BEFORE_1900_PRINTED = since(26, 8);
 
 /**
  * Pretty `JSON` prints an array of scalars on one line (26.3 and 26.8); 25.8 spreads every array
- * over lines. compat renders the 26.8 layout.
+ * over lines, and writes a `JSON` column's keys as `"key" : value`. compat renders the 26.8 layout.
  */
 export const PRETTY_JSON_INLINE_ARRAYS = since(26, 3);
 

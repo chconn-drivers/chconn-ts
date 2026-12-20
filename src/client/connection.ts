@@ -786,6 +786,44 @@ export class TcpConnection implements Connection {
   }
 
   /**
+   * @internal Ends an INSERT the server answered with an exception after data was sent. The
+   * server closes the connection when that exception came from data it could not read, and keeps
+   * it otherwise (a constraint, say): a ping, answered within `cancelTimeoutMs`, tells which.
+   * Idle if it is answered, otherwise (and on an abort of `signal`) closed. Never rejects.
+   */
+  async endAfterDataError(signal?: AbortSignal): Promise<void> {
+    if (this.current !== "busy") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    const ms = this.options.cancelTimeoutMs;
+    const stop = new Promise<"stop">((resolve) => {
+      if (ms !== Number.POSITIVE_INFINITY) timer = setTimeout(() => resolve("stop"), ms);
+      if (signal === undefined) return;
+      onAbort = () => resolve("stop");
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      if ((await Promise.race([this.send(encodePing), stop])) === "stop") {
+        return this.endStatement(false);
+      }
+      for (;;) {
+        const m = await Promise.race([this.next(), stop]);
+        if (m === "stop") return this.endStatement(false);
+        if (m.kind === "pong") return this.endStatement(true);
+        if (m.kind !== "progress" && m.kind !== "log" && m.kind !== "profileEvents") {
+          return this.endStatement(false);
+        }
+      }
+    } catch {
+      this.endStatement(false);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /**
    * @internal Cancels the running statement: sends Cancel, then drains until
    * EndOfStream or an exception, within `cancelTimeoutMs`. Ends the statement: idle if the drain
    * finished in time, otherwise the socket is destroyed and the connection closed. Never rejects.

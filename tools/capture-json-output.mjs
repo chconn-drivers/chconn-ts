@@ -25,7 +25,7 @@ const SETTINGS_SQL = `SELECT name, value FROM system.settings WHERE name LIKE 'o
   'output_format_float_precision', 'output_format_trim_fixed_string', 'output_format_write_statistics',
   'format_json_object_each_row_column_for_object_name', 'session_timezone', 'rows_before_aggregation',
   'output_format_values_escape_quote_with_quote', 'bool_true_representation', 'bool_false_representation',
-  'low_cardinality_allow_in_native_format')
+  'low_cardinality_allow_in_native_format', 'json_type_escape_dots_in_keys')
   ORDER BY name FORMAT JSONEachRow`;
 
 const f64 = (hex) => `reinterpretAsFloat64(unhex('${hex}'))`; // big-endian hex, reversed below
@@ -377,6 +377,92 @@ const CASES = [
         (0x7fc0, '${le("7fc00000")}', '${le("7ff8000000000000")}'),
         (0xff81, '${le("ff800001")}', '${le("fff0000000000001")}')]) AS x, x.1 AS b, x.2 AS f, x.3 AS d)`,
     settings: { output_format_json_quote_denormals: 1 },
+  },
+  {
+    name: "variant",
+    // Each branch cast to the Variant: 25.8 has no common type for them otherwise.
+    sql: `WITH 'Variant(Int64, Array(Array(Int64)), String, Float64, Date, Tuple(x Int8, y String))' AS t
+      SELECT n,
+      multiIf(n = 0, CAST(NULL, t), n = 1, CAST(toInt64(-9223372036854775808), t),
+        n = 2, CAST([[1, 2], [3]]::Array(Array(Int64)), t), n = 3, CAST('q"\\\\/é\\t', t),
+        n = 4, CAST(nan::Float64, t), n = 5, CAST(toDate('2020-01-02'), t),
+        CAST((1, 'a')::Tuple(x Int8, y String), t)) AS v,
+      (n % 2 = 0 ? toDecimal64(-1.50, 2) : NULL)::Variant(Decimal(18, 2), UUID) AS dv,
+      [n::Variant(UInt8, String), toString(n)::Variant(UInt8, String), NULL] AS av,
+      map('k', n % 2 = 0 ? [n]::Array(UInt8)::Variant(Array(UInt8), String) : 's'::Variant(Array(UInt8), String)) AS mv,
+      (n, n % 3 = 0 ? NULL::Variant(Array(Tuple(UInt8, String)), Int64)
+        : [(n, 'z')]::Array(Tuple(UInt8, String))::Variant(Array(Tuple(UInt8, String)), Int64)) AS tv,
+      [n % 3 = 1 ? (n, 'w')::Variant(Tuple(UInt8, String), Int64) : NULL::Variant(Tuple(UInt8, String), Int64)] AS atv,
+      (n % 2 = 0 ? 'lc' : NULL)::Variant(LowCardinality(String), Int8) AS lv
+      FROM (SELECT arrayJoin(range(7)) AS n) ORDER BY n`,
+  },
+  {
+    name: "dynamic",
+    sql: `SELECT n, d, [d, NULL::Dynamic] AS ad, map('m', d) AS md FROM (SELECT n,
+      multiIf(n = 0, NULL::Dynamic, n = 1, toInt64(-9223372036854775808)::Dynamic, n = 2, 1.5::Float64::Dynamic,
+        n = 3, 'x'::Dynamic, n = 4, map('a', [1, 2])::Map(String, Array(UInt8))::Dynamic,
+        n = 5, (1, 'b')::Tuple(x Int8, y String)::Dynamic,
+        n = 6, toDateTime64('2020-01-02 03:04:05.123', 3, 'UTC')::Dynamic, n = 7, toDecimal32(3.5, 3)::Dynamic,
+        n = 8, '{"p":{"q":1}}'::JSON::Dynamic, [inf, -inf]::Array(Float64)::Dynamic) AS d
+      FROM (SELECT arrayJoin(range(10)) AS n)) ORDER BY n`,
+  },
+  {
+    // A Dynamic(max_types=1) block of many types keeps all but one in its shared variant.
+    name: "dynamic_shared",
+    setup: [
+      "DROP TABLE IF EXISTS chconn_dynamic_shared",
+      "CREATE TABLE chconn_dynamic_shared (n UInt8, d Dynamic(max_types=1)) ENGINE = Memory",
+      `INSERT INTO chconn_dynamic_shared SELECT 0, 1::Int64::Dynamic UNION ALL SELECT 1, 'a'::Dynamic
+        UNION ALL SELECT 2, [1.5, 2]::Array(Float64)::Dynamic UNION ALL SELECT 3, NULL::Dynamic
+        UNION ALL SELECT 4, toDate('2020-01-02')::Dynamic
+        UNION ALL SELECT 5, (1, 'b')::Tuple(a Int8, b String)::Dynamic
+        UNION ALL SELECT 6, map('k', 'v'::Dynamic)::Map(String, Dynamic)::Dynamic
+        UNION ALL SELECT 7, toDecimal32(-1.25, 2)::Dynamic
+        UNION ALL SELECT 8, '{"a":[{"b":1},{"c":"x"}],"u":18446744073709551615}'::JSON::Dynamic
+        UNION ALL SELECT 9, toUInt64(18446744073709551615)::Dynamic`,
+    ],
+    teardown: ["DROP TABLE chconn_dynamic_shared"],
+    sql: "SELECT n, d, [d] AS ad FROM chconn_dynamic_shared ORDER BY n",
+  },
+  {
+    name: "json",
+    sql: `SELECT n, j, aj, map('k', j) AS mj FROM (SELECT n,
+      multiIf(n = 0, '{}', n = 1, '{"b":1,"a":{"z":[1,2],"c":"s"},"t":{"u":7}}',
+        n = 2, '{"x":[{"p":1},{"q":[],"r":{"s":"deep"}}],"k":null,"e":{}}',
+        n = 3, '{"m":1.5,"o":18446744073709551615,"neg":-9223372036854775808,"f":[1.5,"s",null],"":3,"/":4,"a-x":6,"q\\\\"":5,"é":7,"v":{"w":0.1}}',
+        '{"d":"2020-01-02","dt":"2020-01-02 03:04:05","nums":[[1],[2,3]]}'
+      )::JSON(t.u Nullable(Int64), w Nullable(String), max_dynamic_paths=2) AS j,
+      [j, '{"y":2}'::JSON(t.u Nullable(Int64), w Nullable(String), max_dynamic_paths=2)] AS aj
+      FROM (SELECT arrayJoin(range(5)) AS n)) ORDER BY n`,
+  },
+  {
+    // Shared variant and shared data values that need their exact bytes: sub-millisecond times,
+    // and strings with U+FFFD or bytes that are not UTF-8.
+    name: "vdj_shared_exact",
+    sql: `SELECT '{"a":1,"t":"2020-01-01 00:00:00.123456789","s":["x","y"]}'::JSON(max_dynamic_paths=1) AS j,
+      toDateTime64('2020-01-02 03:04:05.123456', 6, 'UTC')::Dynamic(max_types=0) AS d,
+      concat('a', unhex('efbfbd'), 'b')::Dynamic(max_types=0) AS fffd,
+      unhex('ff41')::Dynamic(max_types=0) AS bad,
+      [unhex('ff42'), 'ok']::Array(String)::Dynamic(max_types=0) AS abad,
+      CAST((1, 'q') AS Tuple(a Int8, b LowCardinality(Nullable(String))))::Dynamic(max_types=0) AS lc`,
+  },
+  {
+    name: "json_escaped_dots",
+    sql: `SELECT '{"a.b":1,"a":{"b":2},"c":{"d.e":"x"}}'::JSON AS j,
+      '{"p.q":[1],"r":"s"}'::JSON(max_dynamic_paths=0) AS shared`,
+    settings: { json_type_escape_dots_in_keys: 1 },
+  },
+  {
+    name: "vdj_quoted",
+    sql: `SELECT '{"i":-1,"u":18446744073709551615,"f":[0.5,1],"d":{"e":1e300}}'::JSON AS j,
+      toDecimal64(2.5, 3)::Variant(Decimal(18, 3), String) AS v, [nan, 1.5]::Array(Float64)::Dynamic AS d,
+      toInt64(7)::Dynamic AS i`,
+    settings: {
+      output_format_json_quote_64bit_integers: 1,
+      output_format_json_quote_decimals: 1,
+      output_format_json_quote_64bit_floats: 1,
+      output_format_json_quote_denormals: 1,
+    },
   },
 ];
 
