@@ -127,15 +127,17 @@ async function insert(pool, workload, rows, sum) {
 export async function run(argv) {
   const { workload, url, rows } = clientArgs(argv);
   const sum = new Checksum();
+  const cpuStart = process.cpuUsage();
   const start = performance.now();
   const pool = createPool(url);
   if (workload.endsWith("select")) {
     const schema = schemaOf(workload);
-    for await (const block of await pool.query(selectSql(workload, rows))) readBlock(block, schema, sum);
+    for await (const block of await pool.query(selectSql(workload))) readBlock(block, schema, sum);
   } else {
     await insert(pool, workload, rows, sum);
   }
   const ms = performance.now() - start;
+  const cpu = process.cpuUsage(cpuStart);
   await pool.close();
-  report(sum, ms);
+  report(sum, ms, cpu);
 }

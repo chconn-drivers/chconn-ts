@@ -147,7 +147,7 @@ function clientCpus() {
   }
 }
 
-/** Runs one client once in its own process: `{ rows, checksum, ms, peakRssBytes }`. */
+/** Runs one client once in its own process: `{ rows, checksum, ms, cpuMs, peakRssBytes }`. */
 function runClient(server, cpus, client, workload, rows) {
   const url = clientUrl(client, client.endsWith("-tcp") ? server.url : server.httpUrl);
   const argv = [process.execPath, here(`./clients/${client}.mjs`), workload, url, String(rows)];
@@ -188,6 +188,13 @@ async function serverChecksum(conn, sql) {
   return { rows: v.rows, checksum: `${v.u}:${v.f}:${v.sl}:${v.sc}:${v.nul}:${v.t}` };
 }
 
+/**
+ * A Memory table returns the blocks it was filled with, so a select table is filled in blocks near
+ * what a MergeTree read gives: 65,536 rows for the narrow table, 8,192 (one granule) for the
+ * 200-column one, which a MergeTree read cuts by bytes.
+ */
+const FILL_BLOCK_ROWS = { select: 65_536, "wide-select": 8_192 };
+
 /** The bench tables, the data source of every workload and the expected checksum of each. */
 async function prepare(conn, workload, rows) {
   const schema = schemaOf(workload);
@@ -196,7 +203,13 @@ async function prepare(conn, workload, rows) {
   if (table !== undefined) {
     await conn.exec(`DROP TABLE IF EXISTS ${table}`);
     await conn.exec(createTableSql(table, schema));
-    if (workload === "wide-select") await conn.exec(`INSERT INTO ${table} ${source}`);
+    const block = FILL_BLOCK_ROWS[workload];
+    if (block !== undefined) {
+      await conn.exec(
+        `INSERT INTO ${table} ${source} SETTINGS max_block_size = ${block}, max_insert_block_size = ${block}, ` +
+          "min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0",
+      );
+    }
   }
   return serverChecksum(conn, checksumSql(source, schema));
 }
@@ -258,10 +271,10 @@ const median = (xs) => {
 
 function table(results, runs) {
   const lines = [
-    `Median and range (min-max) of ${runs} timed runs after 1 warm-up; peak RSS is the largest of the timed runs. "vs official" is the official client's median time divided by this client's (above 1 is faster).`,
+    `Median and range (min-max) of ${runs} timed runs after 1 warm-up; client CPU is the client process's user + system time over the timed part; peak RSS is the largest of the timed runs. "vs official" is the official client's median time divided by this client's (above 1 is faster).`,
     "",
-    "| Workload | Client | Median time | Min-max | Rows/s | Peak RSS | vs official |",
-    "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    "| Workload | Client | Median time | Min-max | Median client CPU ms | Rows/s | Peak RSS | vs official |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
   for (const [workload, byClient] of results) {
     const official = median(byClient.get("official").map((r) => r.ms));
@@ -269,10 +282,11 @@ function table(results, runs) {
       const times = rs.map((r) => r.ms);
       const ms = median(times);
       const range = `${(Math.min(...times) / 1000).toFixed(2)}-${(Math.max(...times) / 1000).toFixed(2)} s`;
+      const cpu = Math.round(median(rs.map((r) => r.cpuMs)));
       const rss = Math.max(...rs.map((r) => r.peakRssBytes));
       const rate = Math.round(rs[0].rows / (ms / 1000)).toLocaleString("en-US");
       lines.push(
-        `| ${workload} | ${client} | ${(ms / 1000).toFixed(2)} s | ${range} | ${rate} | ${Math.round(rss / 2 ** 20)} MiB | ${(official / ms).toFixed(2)}x |`,
+        `| ${workload} | ${client} | ${(ms / 1000).toFixed(2)} s | ${range} | ${cpu} | ${rate} | ${Math.round(rss / 2 ** 20)} MiB | ${(official / ms).toFixed(2)}x |`,
       );
     }
   }
@@ -328,7 +342,7 @@ async function main() {
       ...(compression === "none"
         ? []
         : [`Compression: core clients ${compression}, official client ${officialCodec()} both ways.`, ""]),
-      `Workloads: select = ${FULL_ROWS.select.toLocaleString("en-US")} rows of (${NARROW.map((c) => c.name).join(", ")}) from numbers(); insert = the same rows into a MergeTree table; wide-select / wide-insert = ${WIDE.length} columns x ${FULL_ROWS["wide-select"].toLocaleString("en-US")} rows. See bench/README.md.`,
+      `Workloads: select = ${FULL_ROWS.select.toLocaleString("en-US")} rows of (${NARROW.map((c) => c.name).join(", ")}) from a Memory table; insert = the same rows into a Memory table; wide-select / wide-insert = ${WIDE.length} columns x ${FULL_ROWS["wide-select"].toLocaleString("en-US")} rows, the same way. See bench/README.md.`,
       "",
       table(results, runs),
       "",
