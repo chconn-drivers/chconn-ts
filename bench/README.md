@@ -29,9 +29,9 @@ machine as the clients, over loopback. The benchmark creates and drops tables na
 
 ### Pinning
 
-On a hybrid CPU a process runs 1.6 to 1.75 times faster on a performance core than on an
-efficiency core, so where the scheduler puts it would decide the result. The benchmark pins the
-server container to `CHCONN_BENCH_SERVER_CPUS` (`--cpuset-cpus`, default `4-11`) and runs every
+On a hybrid CPU a process runs faster on a performance core than on an efficiency core (1.6 to
+1.75 times, measured before the tables became `Memory` and not repeated since), so where the
+scheduler puts it would decide the result. The benchmark pins the server container to `CHCONN_BENCH_SERVER_CPUS` (`--cpuset-cpus`, default `4-11`) and runs every
 client under `taskset -c $CHCONN_BENCH_CLIENT_CPUS` (default `2-3`). The defaults suit an Intel
 i9-13900H, whose CPUs 0-11 are its six performance cores (two threads each): four cores for the
 server, one for the client and one left to the rest of the system. Check your machine with
@@ -44,10 +44,18 @@ pinned by the benchmark.
 
 | Workload | Data |
 | --- | --- |
-| `select` | 5,000,000 rows of `(id UInt64, s String, f Float64, t DateTime('UTC'))` from `numbers()` |
-| `insert` | the same 5,000,000 rows into a `MergeTree` table, truncated before each run |
-| `wide-select` | 200 columns × 100,000 rows from a `MergeTree` table: 40 each of `UInt64`, `Float64`, `String`, `Nullable(String)` (every tenth row NULL) and `LowCardinality(String)` (100 distinct values) |
-| `wide-insert` | the same 200 × 100,000 into a `MergeTree` table, truncated before each run |
+| `select` | 5,000,000 rows of `(id UInt64, s String, f Float64, t DateTime('UTC'))` from a `Memory` table |
+| `insert` | the same 5,000,000 rows into a `Memory` table, truncated before each run |
+| `wide-select` | 200 columns × 100,000 rows from a `Memory` table: 40 each of `UInt64`, `Float64`, `String`, `Nullable(String)` (every tenth row NULL) and `LowCardinality(String)` (100 distinct values) |
+| `wide-insert` | the same 200 × 100,000 into a `Memory` table, truncated before each run |
+
+Every table is `ENGINE = Memory`, so the timed part has no row generation on the server, table
+compression, sorting or disk writes. It still has the server's work on the format: printing JSON for
+the HTTP JSON selects and parsing it for the JSON inserts. The select tables are filled once from
+`numbers()` before the timed runs. A Memory table returns the blocks it was filled with, so the fill sets the
+block size (`max_block_size`, `max_insert_block_size`, with the minimum insert block sizes at 0):
+65,536 rows for the narrow table and 8,192 for the wide one, near what a MergeTree read gives
+(a MergeTree read cuts a 200-column table's blocks by bytes).
 
 Every string value is the row's number as text; one value in ten ends in `é`, so the data is
 mostly ASCII but not only. `bench/workloads.mjs` defines the values (the SQL for selects, the same
@@ -56,7 +64,8 @@ values in JS for inserts).
 ## Clients
 
 Each client run is its own Node process (`node bench/clients/<name>.mjs <workload> <url> [rows]`),
-so its peak RSS is its own. It prints one JSON line: `{ rows, checksum, ms, peakRssBytes }`.
+so its peak RSS and CPU time are its own. It prints one JSON line:
+`{ rows, checksum, ms, cpuMs, peakRssBytes }`.
 
 | Client | Select | Insert |
 | --- | --- | --- |
@@ -76,6 +85,10 @@ so its peak RSS is its own. It prints one JSON line: `{ rows, checksum, ms, peak
   read, or when the server has acknowledged the insert; closing the client is not timed. An insert's
   time includes building its input from the generator (row arrays for the JSON clients, typed
   columns for the core), since each client needs its own input form.
+- **Client CPU.** `cpuMs` is the client process's user plus system CPU time over the same timed
+  part (`process.cpuUsage()` deltas): the client's own work, apart from the time it waits on the
+  server. Work Node does on other threads (garbage collection, zlib, the HTTP stack) counts too, so
+  a client can use more CPU than wall time.
 - **Values.** 64-bit integers come quoted in the JSON formats; the JSON clients convert them with
   `Number()`. DateTime comes as text there, and the JSON clients parse it to epoch seconds
   (`dtSeconds`), the work needed to use it as a time; the core reads the UInt32 seconds. The JSON
@@ -99,6 +112,6 @@ any drift of the machine affect them alike. The first round is a warm-up and is 
 
 `npm run bench` prints a Markdown table and writes it, with the machine description, to
 `bench/results/<YYYY-MM-DD>.md` (not committed). Each row has the median time and the range (min-max) of the timed
-runs. "vs official" is the official client's median time divided by the client's; above 1 is
+runs, and the median client CPU time. "vs official" is the official client's median time divided by the client's; above 1 is
 faster. Results depend on the machine and its load: compare clients within one
 run, not across runs.

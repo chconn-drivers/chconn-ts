@@ -74,22 +74,19 @@ export const schemaOf = (workload) => (workload.startsWith("wide") ? WIDE : NARR
 
 export const tableOf = (workload) =>
   ({
+    select: "chconn_bench_select",
     insert: "chconn_bench_insert",
     "wide-select": "chconn_bench_wide",
     "wide-insert": "chconn_bench_wide_insert",
   })[workload];
 
-/** The statement a select workload runs. */
-export function selectSql(workload, rows) {
-  if (workload === "select") {
-    return `SELECT ${NARROW.map((c) => `${c.sql} AS ${c.name}`).join(", ")} FROM numbers(${rows})`;
-  }
-  return `SELECT ${WIDE.map((c) => c.name).join(", ")} FROM ${tableOf(workload)}`;
-}
+/** The statement a select workload runs: it reads the table filled before the timed runs. */
+export const selectSql = (workload) =>
+  `SELECT ${schemaOf(workload).map((c) => c.name).join(", ")} FROM ${tableOf(workload)}`;
 
 export const createTableSql = (table, schema) =>
   `CREATE TABLE ${table} (${schema.map((c) => `${c.name} ${TYPES[c.kind]}`).join(", ")}) ` +
-  "ENGINE = MergeTree ORDER BY tuple()";
+  "ENGINE = Memory";
 
 /**
  * The checksum every client computes over what it read or wrote: the row count and exact sums per
@@ -170,13 +167,14 @@ export function clientArgs(argv) {
   return { workload, url, rows: rows === undefined ? FULL_ROWS[workload] : Number(rows) };
 }
 
-/** Prints the one JSON line the orchestrator reads. */
-export function report(sum, ms) {
+/** Prints the one JSON line the orchestrator reads. `cpu` is a `process.cpuUsage()` delta. */
+export function report(sum, ms, cpu) {
   process.stdout.write(
     `${JSON.stringify({
       rows: sum.rows,
       checksum: sum.toString(),
       ms,
+      cpuMs: (cpu.user + cpu.system) / 1000,
       peakRssBytes: process.resourceUsage().maxRSS * 1024,
     })}\n`,
   );

@@ -76,13 +76,14 @@ export async function run(createClient, argv) {
   const { workload, url, rows } = clientArgs(argv);
   const schema = schemaOf(workload);
   const sum = new Checksum();
+  const cpuStart = process.cpuUsage();
   const start = performance.now();
   // CHCONN_BENCH_CODEC (set by run.mjs --compression): the codec both ways, which a URL cannot set.
   const codec = process.env.CHCONN_BENCH_CODEC;
   const compression = codec ? { request: { codec }, response: { codec } } : undefined;
   const client = createClient({ url, request_timeout: 600_000, ...(compression && { compression }) });
   if (workload.endsWith("select")) {
-    const rs = await client.query({ query: selectSql(workload, rows), format: "JSONCompactEachRow" });
+    const rs = await client.query({ query: selectSql(workload), format: "JSONCompactEachRow" });
     for await (const batch of rs.stream()) {
       for (const row of batch) readRow(row.json(), schema, sum);
     }
@@ -94,6 +95,7 @@ export async function run(createClient, argv) {
     });
   }
   const ms = performance.now() - start;
+  const cpu = process.cpuUsage(cpuStart);
   await client.close();
-  report(sum, ms);
+  report(sum, ms, cpu);
 }
