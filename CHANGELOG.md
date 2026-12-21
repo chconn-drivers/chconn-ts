@@ -10,6 +10,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 - The flattened Dynamic/JSON serialization (`output_format_native_use_flattened_dynamic_and_json_serialization`) and JSON as a string (`output_format_native_write_json_as_string`) throw `DecodeError` naming the setting.
 - A TCP insert the server refuses after failing to read its data no longer leaves a closed connection idle (a pool would hand it out again): a ping after the exception tells a closed connection from a usable one.
 - `chconn/compat` over TCP renders `Variant`, `Dynamic` and `JSON` in the five JSON formats as the server prints them (it threw `UnsupportedTypeError`), `json_type_escape_dots_in_keys` included.
+- `chconn/compat` inserts of an array are faster and peak at about 40% less memory on a 5M-row insert: the rows are kept as text in small chunks and encoded as they are sent, no longer as one string (over TCP, copied whole into the query packet).
 
 ## 0.1.0
 

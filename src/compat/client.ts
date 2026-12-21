@@ -377,9 +377,12 @@ export class ClickHouseClient implements AsyncDisposable {
         throw new RangeError("streamed inserts need the HTTP transport");
       }
       // Inline data: the server reads what follows FORMAT in the query text.
-      const sql = `${query}\n${insertValuesText(params.values, format, this.#config.json.stringify)}`;
+      const chunks = insertValuesText(params.values, format, this.#config.json.stringify);
+      const byteLength = chunks.reduce((n, s) => n + Buffer.byteLength(s), 0);
       const summary = await this.#tcpRun("Insert", params, queryId, (lease, opts) =>
-        lease.conn.exec(sql, opts).finally(lease.done),
+        lease.conn
+          .exec(`${query}\n`, { ...opts, sqlData: { chunks, byteLength } })
+          .finally(lease.done),
       );
       return { query_id: queryId, summary, response_headers: {}, executed: true };
     }

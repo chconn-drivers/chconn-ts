@@ -381,6 +381,32 @@ describe("compat insert() over TCP", () => {
     });
   }
 
+  it("rows over many chunks, with non-ASCII text; the connection stays usable", async () => {
+    await using o = official();
+    await using c = compat("tcp", { max_open_connections: 1 });
+    const [to, tc] = [await table(), await table()];
+    const odd = ["é漢😀", "plain", "", "ü\n'"];
+    const values: unknown[] = Array.from({ length: 20_000 }, (_, i) => [i, odd[i % 4], i / 4]);
+    values.push([20_000, "😀".repeat(100_000), null]); // longer than a chunk
+    await o.insert({ table: to, values });
+    const got = await c.insert({ table: tc, values });
+    expect(got.summary?.written_rows).toBe("20001");
+    const hash = async (t: string) => {
+      const query = `SELECT count() n, sum(cityHash64(*)) h, max(length(s)) l FROM ${t}`;
+      return (await c.query({ query, format: "JSONEachRow" })).json();
+    };
+    expect(await hash(tc)).toEqual(await hash(to));
+  });
+
+  it("a stringify error rejects before anything is sent", async () => {
+    await using c = compat("tcp");
+    const tc = await table();
+    await expect(c.insert({ table: tc, values: [[1, "a", null], [2n]] })).rejects.toThrow(
+      TypeError,
+    );
+    expect(await contents(tc)).toEqual([]);
+  });
+
   it("a stream throws RangeError", async () => {
     await using c = compat("tcp");
     const tc = await table();

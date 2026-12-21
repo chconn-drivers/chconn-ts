@@ -21,6 +21,8 @@ const STAGE_COMPLETE = 2;
 /** Uncompressed bytes per compressed frame (ClickHouse accepts any split). */
 const FRAME_CHUNK = 1 << 20;
 
+const encoder = new TextEncoder();
+
 export interface QueryPacket {
   queryId: string;
   clientInfo: ClientInfoValues;
@@ -30,13 +32,16 @@ export interface QueryPacket {
   params: Readonly<Record<string, ParamValue>>;
   /** Parameters in the HTTP `param_<name>` text form, sent as that text; over `params`. */
   paramTexts?: Readonly<Record<string, string>>;
+  /** UTF-8 length of query text after `sql`: counted in the length here, written by the caller. */
+  sqlDataLength?: number;
 }
 
 /**
  * Writes a Query packet (notes 4.1). `revision` is the negotiated revision (at most 54464, so
  * there is no externally-granted-roles field). The caller follows it with `encodeEmptyData`.
+ * Returns the offset in `w` where the query text ends: the rest of the text goes there.
  */
-export function encodeQuery(w: ByteWriter, revision: number, q: QueryPacket): void {
+export function encodeQuery(w: ByteWriter, revision: number, q: QueryPacket): number {
   const texts = q.paramTexts ?? {};
   if (revision < REV_PARAMETERS && Object.keys(q.params).length + Object.keys(texts).length > 0) {
     throw new ProtocolError("query parameters are not supported by this server");
@@ -49,7 +54,10 @@ export function encodeQuery(w: ByteWriter, revision: number, q: QueryPacket): vo
   if (revision >= REV_INTERSERVER_SECRET) w.string("");
   w.uvarint(STAGE_COMPLETE);
   w.u8(q.compression ? 1 : 0);
-  w.string(q.sql);
+  const sql = encoder.encode(q.sql);
+  w.uvarint(sql.length + (q.sqlDataLength ?? 0));
+  w.bytes(sql);
+  const sqlEnd = w.length;
   if (revision >= REV_PARAMETERS) {
     const params = Object.fromEntries(
       Object.entries(q.params).filter(([name]) => !Object.hasOwn(texts, name)),
@@ -58,6 +66,7 @@ export function encodeQuery(w: ByteWriter, revision: number, q: QueryPacket): vo
     encodeParamTexts(w, texts);
     w.string(""); // parameters terminator
   }
+  return sqlEnd;
 }
 
 /**

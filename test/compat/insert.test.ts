@@ -107,7 +107,7 @@ describe("encodeInsertValues (the official encoder)", () => {
   it("a stringify error throws at once for arrays", () => {
     expect(() => encodeInsertValues([1n], "JSONEachRow", stringify, false)).toThrow(TypeError);
   });
-  it("arrays and objects: the text as one string chunk; as bytes, its UTF-8 in 64 KiB chunks", async () => {
+  it("arrays and objects: the text as string chunks of whole lines; as bytes, its UTF-8 in 64 KiB chunks", async () => {
     // Non-ASCII, astral and lone surrogates (a stringify hook may leave them unescaped).
     const odd = ["é漢😀", "\ud800", "x\udc00y", "\udbff"];
     const rows = Array.from({ length: 20000 }, (_, i) => ({ i, s: odd[i % odd.length] }));
@@ -118,14 +118,16 @@ describe("encodeInsertValues (the official encoder)", () => {
     const want = rows.map((r) => `${raw(r)}\n`).join("");
     expect(want).toContain("\ud800");
     const asText = await all(encodeInsertValues(rows, "JSONEachRow", raw, false));
-    expect(asText).toEqual([want]);
+    expect(asText.length).toBeGreaterThan(1);
+    for (const s of asText) expect(String(s).endsWith("\n")).toBe(true);
+    expect(asText.join("")).toBe(want);
     const asBytes = await all(encodeInsertValues(rows, "JSONEachRow", raw, true));
     expect(asBytes.length).toBeGreaterThan(1);
     for (const c of asBytes) {
       expect(c).toBeInstanceOf(Uint8Array);
       expect(c.length).toBeLessThanOrEqual(64 * 1024);
     }
-    // What Node sends for the string chunk is what the byte chunks hold.
+    // What Node sends for the string chunks is what the byte chunks hold.
     const bytes = Buffer.concat(asBytes as Uint8Array[]);
     expect(bytes.equals(Buffer.from(want, "utf8"))).toBe(true);
     expect(bytes.equals(new TextEncoder().encode(want))).toBe(true);
