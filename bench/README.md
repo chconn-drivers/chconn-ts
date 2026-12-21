@@ -29,9 +29,9 @@ machine as the clients, over loopback. The benchmark creates and drops tables na
 
 ### Pinning
 
-On a hybrid CPU a process runs 1.6 to 1.75 times faster on a performance core than on an
-efficiency core, so where the scheduler puts it would decide the result. The benchmark pins the
-server container to `CHCONN_BENCH_SERVER_CPUS` (`--cpuset-cpus`, default `4-11`) and runs every
+On a hybrid CPU a process runs faster on a performance core than on an efficiency core (1.6 to
+1.75 times, measured before the tables became `Memory` and not repeated since), so where the
+scheduler puts it would decide the result. The benchmark pins the server container to `CHCONN_BENCH_SERVER_CPUS` (`--cpuset-cpus`, default `4-11`) and runs every
 client under `taskset -c $CHCONN_BENCH_CLIENT_CPUS` (default `2-3`). The defaults suit an Intel
 i9-13900H, whose CPUs 0-11 are its six performance cores (two threads each): four cores for the
 server, one for the client and one left to the rest of the system. Check your machine with
@@ -49,9 +49,10 @@ pinned by the benchmark.
 | `wide-select` | 200 columns × 100,000 rows from a `Memory` table: 40 each of `UInt64`, `Float64`, `String`, `Nullable(String)` (every tenth row NULL) and `LowCardinality(String)` (100 distinct values) |
 | `wide-insert` | the same 200 × 100,000 into a `Memory` table, truncated before each run |
 
-Every table is `ENGINE = Memory`, so the server's own work (generating rows in the timed query,
-compressing, sorting, writing to disk) does not set the timings. The select tables are filled once from `numbers()`
-before the timed runs. A Memory table returns the blocks it was filled with, so the fill sets the
+Every table is `ENGINE = Memory`, so the timed part has no row generation on the server, table
+compression, sorting or disk writes. It still has the server's work on the format: printing JSON for
+the HTTP JSON selects and parsing it for the JSON inserts. The select tables are filled once from
+`numbers()` before the timed runs. A Memory table returns the blocks it was filled with, so the fill sets the
 block size (`max_block_size`, `max_insert_block_size`, with the minimum insert block sizes at 0):
 65,536 rows for the narrow table and 8,192 for the wide one, near what a MergeTree read gives
 (a MergeTree read cuts a 200-column table's blocks by bytes).

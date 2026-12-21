@@ -8,18 +8,20 @@ Version 0.1.0 is the first release: TCP (native protocol) and HTTP clients with 
 
 ## Performance
 
-How many times faster chconn is than `@clickhouse/client` (above 1x is faster):
+Speed relative to `@clickhouse/client` 1.25.0, as a ratio of median times (above 1x chconn is faster, below 1x it is slower):
 
 | Workload | core, TCP | compat, TCP | compat, HTTP |
 | --- | ---: | ---: | ---: |
-| select, 5M rows × 4 columns | **7.1x** | **1.4x** | 1.0x |
-| insert, 5M rows × 4 columns | **2.7x** | 0.9x | 1.1x |
-| wide select, 100k rows × 200 columns | **1.5x** | 1.0x | 1.0x |
-| wide insert, 100k rows × 200 columns | **1.2x** | 0.9x | 1.0x |
+| select, 5M rows × 4 columns | **7.17x** | **1.38x** | 1.03x |
+| insert, 5M rows × 4 columns | **3.06x** | 0.92x | 0.99x |
+| wide select, 100k rows × 200 columns | **1.55x** | 1.06x | 0.96x |
+| wide insert, 100k rows × 200 columns | **1.35x** | 0.91x | 0.95x |
 
-- **The core API wins every workload** and uses far less memory: about 150 MiB on the 5M-row insert, against about 1.6 GiB. It reads and writes typed columns straight from the Native format. Over HTTP it is close to its TCP speed.
-- **compat is a drop-in replacement at the same speed, and reads 1.4x faster over TCP.**
-- **With ZSTD on both sides, the core stays ahead:** 4.7x on select, 2.4x on insert, 1.3x on wide select, level on wide insert.
+Measured on 2026-12-21 with ClickHouse 26.8 and `Memory` tables, without compression: 5 timed runs each, on a machine that was not idle (1-minute load average about 8).
+
+- **The core API is faster on every workload**, over TCP and over HTTP, where it takes 2 to 11% longer than over TCP. It peaks at less memory on three of the four: 142 MiB against 1656 MiB on the 5M-row insert. On the wide select it uses more: 356 MiB against 96 MiB.
+- **compat over TCP reads faster and inserts slower** than the official client: 1.38x and 1.06x on the selects, 0.92x and 0.91x on the inserts. It also peaks at more memory on every workload: 2047 MiB against 1656 MiB on the 5M-row insert, 1021 MiB against 755 MiB on the wide insert, 408 MiB against 96 MiB on the wide select.
+- **compat over HTTP is within about 5% of the official client**: 1.03x on the select, 0.95x to 0.99x on the rest.
 
 Run `npm run bench` (add `--compression=zstd` or `--compression=lz4`) to measure on your own machine; [bench/README.md](bench/README.md) describes the workloads.
 
@@ -95,7 +97,7 @@ The URL scheme picks the transport; the API is the same.
 | `clickhouse://`, `clickhouses://` (TLS) | TCP, the native protocol | 9000, 9440 |
 | `http://`, `https://` | HTTP | 8123, 8443 |
 
-- **TCP** is the faster one and the complete one: server logs and profile events, totals and extremes, an insert header that types untyped `append` calls, and a result header even for empty results.
+- **TCP** is the faster one for the core API and for compat selects (compat inserts are faster over HTTP, see [Performance](#performance)), and the complete one: server logs and profile events, totals and extremes, an insert header that types untyped `append` calls, and a result header even for empty results.
 - **HTTP** goes where TCP cannot: through proxies and load balancers that pass ClickHouse's HTTP interface through as is (set `pathname` and `httpHeaders` in `ConnectOptions` when the proxy needs a path or headers), and to servers where only 8123 (or 8443) is open. It carries the same Native blocks, so large reads and bulk inserts stay columnar. One `HttpConnection` runs one statement at a time, like a TCP one; a pool gives you parallel requests.
 
 ## Connect over TCP
