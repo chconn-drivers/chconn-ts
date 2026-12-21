@@ -12,16 +12,16 @@ Speed relative to `@clickhouse/client` 1.25.0, as a ratio of median times (above
 
 | Workload | core, TCP | compat, TCP | compat, HTTP |
 | --- | ---: | ---: | ---: |
-| select, 5M rows × 4 columns | **7.17x** | **1.38x** | 1.03x |
-| insert, 5M rows × 4 columns | **3.06x** | 0.92x | 0.99x |
-| wide select, 100k rows × 200 columns | **1.55x** | 1.06x | 0.96x |
-| wide insert, 100k rows × 200 columns | **1.35x** | 0.91x | 0.95x |
+| select, 5M rows × 4 columns | **6.83x** | **1.29x** | 0.98x |
+| insert, 5M rows × 4 columns | **3.03x** | 1.12x | 1.19x |
+| wide select, 100k rows × 200 columns | **1.57x** | 1.07x | 0.99x |
+| wide insert, 100k rows × 200 columns | **1.34x** | 0.99x | 1.05x |
 
-Measured on 2026-12-21 with ClickHouse 26.8 and `Memory` tables, without compression: 5 timed runs each, on a machine that was not idle (1-minute load average about 8).
+Measured on 2026-12-22 with ClickHouse 26.8 and `Memory` tables, without compression: 5 timed runs each, on a machine that was not idle (1-minute load average about 3).
 
-- **The core API is faster on every workload**, over TCP and over HTTP, where it takes 2 to 11% longer than over TCP. It peaks at less memory on three of the four: 142 MiB against 1656 MiB on the 5M-row insert. On the wide select it uses more: 356 MiB against 96 MiB.
-- **compat over TCP reads faster and inserts slower** than the official client: 1.38x and 1.06x on the selects, 0.92x and 0.91x on the inserts. It also peaks at more memory on every workload: 2047 MiB against 1656 MiB on the 5M-row insert, 1021 MiB against 755 MiB on the wide insert, 408 MiB against 96 MiB on the wide select.
-- **compat over HTTP is within about 5% of the official client**: 1.03x on the select, 0.95x to 0.99x on the rest.
+- **The core API is faster on every workload**, over TCP and over HTTP, where it takes 3 to 10% longer than over TCP. It peaks at less memory on three of the four: 143 MiB against 1659 MiB on the 5M-row insert. On the wide select it uses more: 363 MiB against 114 MiB.
+- **compat over TCP is faster on three workloads and level on the wide insert.** It peaks at less memory on the inserts (945 MiB against 1659 MiB on the 5M-row one, 509 MiB against 754 MiB on the wide one) and at more on the selects (389 MiB against 321 MiB, and 419 MiB against 114 MiB on the wide one).
+- **compat over HTTP inserts faster** (1.19x and 1.05x) with less memory, and its selects are level with the official client.
 
 Run `npm run bench` (add `--compression=zstd` or `--compression=lz4`) to measure on your own machine; [bench/README.md](bench/README.md) describes the workloads.
 

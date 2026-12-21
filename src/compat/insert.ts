@@ -120,9 +120,9 @@ const utf8 = new TextEncoder();
  * The request body for validated `values`, as @clickhouse/client encodes it: each array element,
  * or the object, as `stringify(v) + '\n'` (encoded now, so an error throws before any request);
  * an objectMode stream's objects the same way, read only as the body is sent; a byte stream as
- * it is. An array's or object's text is one string chunk, as the official client sends it (Node
- * writes it as UTF-8), or with `asBytes` (for LZ4 frames) its UTF-8 in chunks of up to 64 KiB;
- * an objectMode stream's lines are sent in UTF-8 chunks of about 64 KiB.
+ * it is. An array's or object's text is sent as string chunks (Node writes them as UTF-8), or
+ * with `asBytes` (for LZ4 frames) as UTF-8 in chunks of up to 64 KiB; an objectMode stream's
+ * lines are sent in UTF-8 chunks of about 64 KiB.
  */
 export function encodeInsertValues(
   values: unknown,
@@ -137,27 +137,47 @@ export function encodeInsertValues(
       : bytes(source);
   }
   const text = insertValuesText(values, format, stringify);
-  return asBytes ? slices(utf8.encode(text)) : once(text);
+  return asBytes ? slices(text) : strings(text);
 }
 
-/** In-memory `values` (an array or an object) as `encodeInsertValues` sends them, as text. */
+/**
+ * In-memory `values` (an array or an object) as `encodeInsertValues` sends them, as text in chunks
+ * of whole lines, about 64 Ki characters each. Text, not bytes: holding the bytes of a large
+ * insert makes V8 collect garbage over and over while the rows are alive.
+ */
 export function insertValuesText(
   values: unknown,
   format: string,
   stringify: (v: unknown) => string,
-): string {
-  return Array.isArray(values)
-    ? values.map((v) => encodeJSON(v, format, stringify)).join("")
-    : encodeJSON(values, format, stringify);
+): string[] {
+  if (!Array.isArray(values)) return [encodeJSON(values, format, stringify)];
+  const chunks: string[] = [];
+  let lines: string[] = [];
+  let length = 0;
+  for (const v of values) {
+    const line = encodeJSON(v, format, stringify);
+    lines.push(line);
+    length += line.length;
+    if (length >= JSON_CHUNK_SIZE) {
+      chunks.push(lines.join(""));
+      lines = [];
+      length = 0;
+    }
+  }
+  if (length > 0) chunks.push(lines.join(""));
+  return chunks;
 }
 
-async function* once(text: string): AsyncGenerator<string> {
-  yield text;
+async function* strings(text: string[]): AsyncGenerator<string> {
+  yield* text;
 }
 
-async function* slices(data: Uint8Array): AsyncGenerator<Uint8Array> {
-  for (let i = 0; i < data.length; i += JSON_CHUNK_SIZE) {
-    yield data.subarray(i, i + JSON_CHUNK_SIZE);
+async function* slices(text: string[]): AsyncGenerator<Uint8Array> {
+  for (const s of text) {
+    const data = utf8.encode(s);
+    for (let i = 0; i < data.length; i += JSON_CHUNK_SIZE) {
+      yield data.subarray(i, i + JSON_CHUNK_SIZE);
+    }
   }
 }
 

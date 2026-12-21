@@ -129,6 +129,14 @@ describe("encodeQuery + encodeEmptyData", () => {
     expect(got.slice(got.length - tail.length)).toEqual(tail);
   });
 
+  it("counts sqlDataLength in the query text and returns where the rest goes", () => {
+    const w = new ByteWriter();
+    const at = encodeQuery(w, 54464, query({ sqlDataLength: 3, params: { a: "x" } }));
+    const got = [...w.finish()];
+    expect(got.slice(at - 9, at)).toEqual([8 + 3, ...str("SELECT 1").slice(1)]);
+    expect(got.slice(at)).toEqual([...str("a"), 2, ...str("'x'"), ...str("")]);
+  });
+
   it("omits the secret and settings below their revisions", () => {
     const got = bytes((w) => encodeQuery(w, 54428, query({ settings: { a: 1 } })));
     const tail = [...str(""), 2, 0, ...str("SELECT 1")]; // terminator, stage, flag, sql: no settings

@@ -51,6 +51,8 @@ registerZstd(nodeZstd);
 
 export type ConnectionState = "idle" | "busy" | "closed";
 
+const utf8 = new TextEncoder();
+
 export interface StatementOptions {
   /** Default empty: the server assigns one. */
   queryId?: string;
@@ -78,6 +80,11 @@ export interface StatementOptions {
    * compat layer formats them as @clickhouse/client does), sent as that text; over `params`.
    */
   paramTexts?: Readonly<Record<string, string>>;
+  /**
+   * @internal TCP `exec`: the rest of the query text after `sql`, encoded a chunk at a time as it
+   * is written. No chunk may end inside a surrogate pair; `byteLength` is their UTF-8 length.
+   */
+  sqlData?: { chunks: readonly string[]; byteLength: number };
 }
 
 /**
@@ -602,7 +609,7 @@ export class TcpConnection implements Connection {
   }
 
   /** @internal Writes a Query packet and the empty Data block that ends its (empty) input. */
-  sendQuery(sql: string, opts: StatementOptions): Promise<void> {
+  async sendQuery(sql: string, opts: StatementOptions): Promise<void> {
     const compression = this.options.compression;
     const settings = { ...this.options.settings, ...opts.settings };
     // The server compresses its output with network_compression_method (LZ4 by default).
@@ -610,8 +617,10 @@ export class TcpConnection implements Connection {
       settings.network_compression_method = "zstd";
     }
     this.unanswered = Object.entries(settings).map(([k, v]) => settingKey(k, v));
-    return this.send((w) => {
-      encodeQuery(w, this.negotiated, {
+    const { sqlData } = opts;
+    let dataAt = 0;
+    const encode = (w: ByteWriter) => {
+      dataAt = encodeQuery(w, this.negotiated, {
         queryId: opts.queryId ?? "",
         clientInfo: {
           osUser: this.env.osUser,
@@ -624,9 +633,22 @@ export class TcpConnection implements Connection {
         sql,
         params: opts.params ?? {},
         ...(opts.paramTexts === undefined ? {} : { paramTexts: opts.paramTexts }),
+        ...(sqlData === undefined ? {} : { sqlDataLength: sqlData.byteLength }),
       });
       encodeEmptyData(w, this.negotiated, compression);
-    });
+    };
+    if (sqlData === undefined) return this.send(encode);
+    const w = new ByteWriter();
+    encode(w);
+    const packet = w.finish();
+    await this.writeInOrder(Promise.resolve(packet.subarray(0, dataAt)));
+    // One buffer for every chunk: each write resolves once its bytes are out.
+    const buf = new Uint8Array(sqlData.chunks.reduce((n, s) => Math.max(n, s.length), 0) * 3);
+    for (const s of sqlData.chunks) {
+      const { written } = utf8.encodeInto(s, buf);
+      await this.writeInOrder(Promise.resolve(buf.subarray(0, written)));
+    }
+    await this.writeInOrder(Promise.resolve(packet.subarray(dataAt)));
   }
 
   /** @internal Writes one Data packet; its columns are encoded before this returns. */
