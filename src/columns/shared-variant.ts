@@ -187,26 +187,34 @@ const setOwn = (obj: Record<string, unknown>, key: string, value: unknown): void
   Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
 };
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  if (typeof v !== "object" || v === null) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
-}
-
-/** @internal Sets `value` at a dotted `path` of `obj`, making the objects on the way. */
-export function setPath(obj: Record<string, unknown>, path: string, value: unknown): void {
-  const parts = path.split(".");
-  let cur = obj;
-  for (let i = 0; i < parts.length - 1; i++) {
-    const k = parts[i] as string;
-    let next = Object.hasOwn(cur, k) ? cur[k] : undefined;
-    if (!isPlainObject(next)) {
-      next = {};
-      setOwn(cur, k, next);
+/**
+ * @internal The nested object of a JSON row, from its paths and values in any order. A JSON can hold
+ * a value at a path and paths below it, which a nested object cannot: the value then keeps its key,
+ * and the paths below it are dotted keys next to it, `{ a: 1, "a.b": 2 }`, which `append` takes back.
+ */
+export function objectFromPaths(leaves: [path: string, value: unknown][]): Record<string, unknown> {
+  // A path sorts before the paths below it.
+  leaves.sort((a, b) => byName(a[0], b[0]));
+  const out: Record<string, unknown> = {};
+  /** Objects made here of paths, unlike an object that is the value of a path. */
+  const made = new Set<unknown>();
+  for (const [path, value] of leaves) {
+    const parts = path.split(".");
+    let cur = out;
+    let i = 0;
+    for (; i < parts.length - 1; i++) {
+      const k = parts[i] as string;
+      let next = Object.hasOwn(cur, k) ? cur[k] : undefined;
+      if (next === undefined) {
+        next = {};
+        made.add(next);
+        setOwn(cur, k, next);
+      } else if (!made.has(next)) break;
+      cur = next as Record<string, unknown>;
     }
-    cur = next as Record<string, unknown>;
+    setOwn(cur, parts.slice(i).join("."), value);
   }
-  setOwn(cur, parts[parts.length - 1] as string, value);
+  return out;
 }
 
 /** A Variant or Dynamic value without its type: JSON objects hold bare values. */
@@ -333,7 +341,7 @@ function readValue(t: TypeNode, r: ByteReader, b: Budget, depth: number): unknow
       return readShared(r, b, depth + 1);
     case "JSON": {
       const typed = jsonTyped(t);
-      const out: Record<string, unknown> = {};
+      const leaves: [string, unknown][] = [];
       for (let n = r.uvarint(); n > 0; n--) {
         const path = r.stringWithBom();
         const tn = typed.get(path);
@@ -343,9 +351,9 @@ function readValue(t: TypeNode, r: ByteReader, b: Budget, depth: number): unknow
             : tn.name === "Variant" || tn.name === "Dynamic"
               ? bare(readValue(tn, r, b, depth + 1))
               : readValue(tn, r, b, depth + 1);
-        if (v !== null && v !== undefined) setPath(out, path, v);
+        if (v !== null && v !== undefined) leaves.push([path, v]);
       }
-      return out;
+      return objectFromPaths(leaves);
     }
     case "Variant": {
       const d = r.u8();

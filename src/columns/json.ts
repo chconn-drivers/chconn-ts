@@ -4,7 +4,7 @@ import type { Column } from "./column.js";
 import { DynamicColumn } from "./dynamic.js";
 import { MapColumn } from "./map.js";
 import { NullableColumn } from "./nullable.js";
-import { decodeSharedValue, setPath } from "./shared-variant.js";
+import { decodeSharedValue, objectFromPaths } from "./shared-variant.js";
 import { StringColumn } from "./string.js";
 import { quote, quoteIdent, quoteJsonPath } from "./type-parser.js";
 import { byName, VariantColumn, type VariantValue } from "./variant.js";
@@ -116,7 +116,12 @@ function intType(v: bigint): string | undefined {
 /** `v` as a value of the inferred `type`. */
 function convert(v: unknown, type: string): unknown {
   if (type === "Int64" || type === "UInt64") return BigInt(v as number | bigint);
-  if (type === "Float64") return Number(v);
+  if (type === "Float64") {
+    const n = Number(v);
+    if (typeof v === "bigint" && BigInt(n) !== v)
+      throw new RangeError(`JSON array mixes ${v} with other numbers: a Float64 cannot hold it`);
+    return n;
+  }
   if (type.startsWith("Array(")) return (v as unknown[]).map((x) => convert(x, type.slice(6, -1)));
   return v;
 }
@@ -143,7 +148,8 @@ export function inferJsonValue(v: unknown): VariantValue {
  * JSON: an object per row, stored as typed paths (declared in the type, one column each), dynamic
  * paths (a Dynamic column each, listed in the serialization prefix) and shared data (paths beyond
  * max_dynamic_paths, read only). `at` returns a nested object with dotted paths as nested
- * objects; NULL and absent paths are left out. `append` flattens nested plain objects into
+ * objects (paths below a value as dotted keys, see `objectFromPaths`); NULL and absent paths are
+ * left out. `append` flattens nested plain objects into
  * paths: a typed path takes the value as its column does, any other leaf goes to a dynamic path
  * typed by `inferJsonValue`, and null or undefined leaves the path absent (a typed path then gets
  * NULL or its type's default). Paths matching a SKIP are dropped; a SKIP REGEXP is matched as a
@@ -235,11 +241,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
       if (v !== null && v.value !== null)
         leaves.push([pathDecoder.decode(keys.bytesAt(j)), v.value]);
     }
-    // In path order, so an ancestor (`a`) is set before its descendants (`a.b`) replace it.
-    leaves.sort((a, b) => byName(a[0], b[0]));
-    const out: Record<string, unknown> = {};
-    for (const [path, v] of leaves) setPath(out, path, v);
-    return out;
+    return objectFromPaths(leaves);
   }
 
   append(value: Record<string, unknown>): void {
