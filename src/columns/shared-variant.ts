@@ -190,7 +190,8 @@ const setOwn = (obj: Record<string, unknown>, key: string, value: unknown): void
 /**
  * @internal The nested object of a JSON row, from its paths and values in any order. A JSON can hold
  * a value at a path and paths below it, which a nested object cannot: the value then keeps its key,
- * and the paths below it are dotted keys next to it, `{ a: 1, "a.b": 2 }`, which `append` takes back.
+ * and the paths below it are dotted keys next to it, `{ a: 1, "a.b": 2 }`, which `append` takes as
+ * the same paths. An object that is itself a value is not told apart when it is appended again.
  */
 export function objectFromPaths(leaves: [path: string, value: unknown][]): Record<string, unknown> {
   // A path sorts before the paths below it.
