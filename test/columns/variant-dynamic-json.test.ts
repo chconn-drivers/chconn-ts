@@ -493,8 +493,8 @@ describe("JsonColumn", () => {
     }
   });
 
-  it("reads a SKIP REGEXP JavaScript cannot compile, and refuses appends to it", () => {
-    const t = "JSON(SKIP REGEXP '(?i)foo')";
+  it("reads a SKIP REGEXP it cannot match as the server does, and refuses appends to it", () => {
+    const t = "JSON(SKIP REGEXP '\\\\pL')";
     const c = createColumn(t) as JsonColumn;
     expect(c.type).toBe(t);
     const w = new ByteWriter();
@@ -504,7 +504,7 @@ describe("JsonColumn", () => {
     c.readPrefix(r);
     c.decode(r, 1);
     expect(c.at(0)).toEqual({});
-    expect(() => c.append({ a: 1 })).toThrow(/SKIP REGEXP '\(\?i\)foo'/);
+    expect(() => c.append({ a: 1 })).toThrow(/SKIP REGEXP '\\\\pL' cannot be matched/);
     expect(c.length).toBe(1);
   });
 

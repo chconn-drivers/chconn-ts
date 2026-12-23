@@ -11,6 +11,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 - A leading byte order mark (U+FEFF) of a `String` value, a `String` in a `JSON` or `Dynamic`, and an Enum or Tuple name in one is kept, as the server sends it; it was dropped.
 - A number `-0` in a `JSON` value is written as a Float64; it became the Int64 `0`.
 - A `JSON` path that is not valid UTF-8 keeps its bytes when a block is read and written back; it was written with U+FFFD. Two such paths of a row that read as the same text are a `DecodeError`, where one of the values was dropped.
+- `SKIP REGEXP` of a `JSON` type matches as the server's RE2 does (`(?i)`, `\z`, `\Q..\E`, POSIX classes, `.`, `\s`, a pattern that matches the empty path), or `append` is a RangeError. It was matched as a JavaScript RegExp, which left out or kept other paths.
 - The flattened Dynamic/JSON serialization (`output_format_native_use_flattened_dynamic_and_json_serialization`) and JSON as a string (`output_format_native_write_json_as_string`) throw `DecodeError` naming the setting.
 - A TCP insert the server refuses after failing to read its data no longer leaves a closed connection idle (a pool would hand it out again): a ping after the exception tells a closed connection from a usable one.
 - `chconn/compat` over TCP renders `Variant`, `Dynamic` and `JSON` in the five JSON formats as the server prints them (it threw `UnsupportedTypeError`), `json_type_escape_dots_in_keys` included.

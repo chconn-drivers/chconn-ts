@@ -8,6 +8,7 @@ import { createColumn } from "../../src/columns/factory.js";
 import { inferJsonValue } from "../../src/columns/json.js";
 import { encodeSharedValue, SharedVariantColumn } from "../../src/columns/shared-variant.js";
 import { sharedValueWriter } from "../../src/columns/shared-write.js";
+import { quote } from "../../src/columns/type-parser.js";
 import { ConnectionError, DecodeError } from "../../src/errors.js";
 import { ByteReader, ByteWriter } from "../../src/internal/bytes.js";
 import { TRANSPORTS, urlOf } from "./transports.js";
@@ -634,6 +635,44 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
       await expectSaneMemory(conn);
     });
   }
+
+  it("skips the paths of a SKIP REGEXP that the server skips", async () => {
+    const conn = await open();
+    const keys = [
+      "a",
+      "ab",
+      "aB",
+      "é",
+      "aé b",
+      "K",
+      "\u212a",
+      "ſ",
+      "x\ny",
+      "x\ry",
+      "x\vy",
+      "1_",
+      "{,2}",
+    ];
+    keys.push("\u00a0", "a\u2028b", "\u{1f600}", "]-", "\\d", "foo");
+    const row = { ...Object.fromEntries(keys.map((k) => [k, 1])), o: { a: { b: 1 }, c: 2 } };
+    const partial = await rows(
+      conn,
+      `SELECT 1 FROM system.settings
+        WHERE name = 'type_json_use_partial_match_to_skip_paths_by_regexp' AND value = '1'`,
+    );
+    for (const pattern of [
+      ..."a|^a$|^$|x.y|(?s)x.y|(?m)^y|\\Aa\\z|(?i)[k-s]|(?i)k|(?i:A)b".split("|"),
+      ...["[[:alpha:]]", "[^[:ascii:]]", "[[:^alnum:]]", "\\s", "\\S\\W", "\\bb", "\\d", "\\\\d"],
+      ...["\\Q{,\\E", "{,2}", "a{1,2}b?$", "[]-]{2}", "\\x{e9}", "o\\.a$", "^o\\.", "(?P<n>c|b)$"],
+      ...["(?i)a(?-i)b", "x|(?i)F", "[^\\w\\s]", "\\xff|\\101"],
+    ]) {
+      // An older server matches the whole path.
+      const re = partial.length > 0 ? pattern : `^(?:${pattern})$`;
+      const type = `JSON(SKIP REGEXP ${quote(re)})`;
+      const got = await rows(conn, `SELECT CAST(${quote(JSON.stringify(row))} AS ${type})`);
+      expect([[col(type, [row]).at(0)]], pattern).toEqual(got);
+    }
+  });
 
   it("throws DecodeError for the flattened and string serializations", async () => {
     // A decode error leaves the connection unusable: a fresh one for each query.

@@ -4,6 +4,7 @@ import type { Column } from "./column.js";
 import { DynamicColumn } from "./dynamic.js";
 import { MapColumn } from "./map.js";
 import { NullableColumn } from "./nullable.js";
+import { re2 } from "./re2.js";
 import { decodeSharedValue, encodeSharedValue, objectFromPaths } from "./shared-variant.js";
 import { sharedValueWriter } from "./shared-write.js";
 import { StringColumn } from "./string.js";
@@ -173,8 +174,8 @@ export function inferJsonValue(v: unknown): VariantValue {
  * paths: a typed path takes the value as its column does, any other leaf goes to a dynamic path
  * typed by `inferJsonValue`, or, for a path new to a block that has max_dynamic_paths of them or
  * any shared data, to shared data, and null or undefined leaves the path absent (a typed path then
- * gets NULL or its type's default). Paths matching a SKIP are dropped; a SKIP REGEXP is matched as a
- * JavaScript RegExp (anywhere in the path), compiled on the first append that needs it. A path
+ * gets NULL or its type's default). Paths matching a SKIP are dropped; a SKIP REGEXP matches
+ * anywhere in the path, as RE2 does (see `re2`), compiled on the first append that needs it. A path
  * given twice, or a leaf where a typed path continues (`{ a: 1 }` with typed `a.b`), is a
  * RangeError. Typed Variant and Dynamic paths read as bare values, like dynamic paths.
  */
@@ -273,7 +274,9 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     if (!isPlainObject(value)) throw new RangeError("JSON expects a plain object");
     const typedValues = new Map<number, unknown>();
     const dynamicValues = new Map<string, VariantValue>();
-    this.flatten(value, undefined, typedValues, dynamicValues);
+    // The server also asks whether the whole object, the path "", is skipped.
+    if (this.skipRegexp.length === 0 || !this.skipped(""))
+      this.flatten(value, undefined, typedValues, dynamicValues);
     // A block's paths start over: a reset column keeps the last block's for decoding only.
     if (this.rows === 0) {
       this.dynamic.clear();
@@ -356,10 +359,10 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     if (this.skip.some((s) => path === s || path.startsWith(`${s}.`))) return true;
     this.skipRe ??= this.skipRegexp.map((re) => {
       try {
-        return new RegExp(re);
+        return re2(re);
       } catch (e) {
         throw new RangeError(
-          `${this.type}: SKIP REGEXP ${quote(re)} is not a JavaScript regular expression`,
+          `${this.type}: SKIP REGEXP ${quote(re)} cannot be matched as the server does: ${(e as Error).message}`,
           { cause: e },
         );
       }
