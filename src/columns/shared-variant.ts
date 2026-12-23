@@ -844,14 +844,18 @@ export function isTooDeepAt(b: Uint8Array, depth: number): boolean {
   if (depth === 1 || depth + b.length <= MAX_TYPE_DEPTH) return false;
   const reads = (at: number): boolean => {
     try {
-      // Only types are refused for their depth: most values need not be read.
-      if (holdsTypes(readType(new ByteReader(b), at)))
-        readShared(new ByteReader(b), budgetOf(b), at);
+      readShared(new ByteReader(b), budgetOf(b), at);
       return true;
     } catch {
       return false;
     }
   };
+  try {
+    // Only types are refused for their depth: most values need not be read.
+    if (!holdsTypes(readType(new ByteReader(b), depth))) return false;
+  } catch {
+    // Too deep, or not to be read at any depth.
+  }
   return !reads(depth) && reads(1);
 }
 
