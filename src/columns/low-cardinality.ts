@@ -3,7 +3,6 @@ import type { ByteReader, ByteWriter } from "../internal/bytes.js";
 import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { SimpleAggregateFunctionColumn } from "./simple-aggregate.js";
-import { StringColumn } from "./string.js";
 
 const KEYS_SERIALIZATION_VERSION = 1n;
 const NEED_GLOBAL_DICTIONARY = 1 << 8;
@@ -11,7 +10,6 @@ const HAS_ADDITIONAL_KEYS = 1 << 9;
 // chconn always sets both of these when writing; matched for byte-identical output.
 const WRITE_FLAGS = HAS_ADDITIONAL_KEYS | (1 << 10);
 const INDEX_BYTES = [1, 2, 4, 8] as const;
-const encoder = new TextEncoder();
 
 /** The key of -0 in a column of floats: a Map takes it for 0. The server makes both 0; `at` does not. */
 const NEGATIVE_ZERO = Symbol("-0");
@@ -49,8 +47,6 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   readonly dictionary: Column<T>;
   private readonly nullable: boolean;
   private readonly floats: boolean;
-  /** The dictionary, if it holds strings. */
-  private readonly strings: StringColumn | undefined;
   private idx = new Uint32Array(0);
   private len = 0;
   private keys = new Map<unknown, number>();
@@ -83,7 +79,6 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     let stored: Column<unknown> = dictionary;
     while (stored instanceof SimpleAggregateFunctionColumn) stored = stored.inner;
     this.floats = /^B?Float/.test(stored.type);
-    this.strings = stored instanceof StringColumn ? stored : undefined;
     this.type = this.nullable
       ? `LowCardinality(Nullable(${dictionary.type}))`
       : `LowCardinality(${dictionary.type})`;
@@ -303,20 +298,13 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.clearKeys();
     for (let k = this.nullable ? 1 : 0; k < this.dictionary.length; k++) {
       const v = this.dictionary.at(k);
-      if (this.isNotUtf8(k, v)) continue;
+      // `v` is not what key `k` holds: 1234 ticks of a DateTime64(6) read as 1 ms, stored as 1000.
+      if (this.dictionary.isExact?.(k, v) === false) continue;
       const key = this.keyOf(v);
       const keys = this.keysOf(v);
       if (!keys.has(key)) keys.set(key, k);
     }
     this.keysValid = true;
-  }
-
-  /** Whether `v` is only how the bytes of dictionary key `k` read: no string is stored as them. */
-  private isNotUtf8(k: number, v: unknown): boolean {
-    if (this.strings === undefined || !(v as string).includes("\ufffd")) return false;
-    const bytes = this.strings.bytesAt(k);
-    const own = encoder.encode(v as string);
-    return own.length !== bytes.length || own.some((b, i) => b !== bytes[i]);
   }
 
   /** Dictionary key for `value`, adding it (in first-appearance order) if new. */

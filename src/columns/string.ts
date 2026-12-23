@@ -186,6 +186,14 @@ export class StringColumn implements Column<string> {
     return at;
   }
 
+  /** @internal Bytes that are not valid UTF-8 read as U+FFFD. */
+  isExact(i: number, value: string): boolean {
+    if (!value.includes("\ufffd")) return true;
+    const bytes = this.bytesAt(i);
+    const own = encoder.encode(value);
+    return own.length === bytes.length && own.every((b, j) => b === bytes[j]);
+  }
+
   appendBytes(b: Uint8Array): void {
     if (this.wire) this.own();
     const start = this.size();

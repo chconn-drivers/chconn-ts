@@ -278,6 +278,11 @@ export class BoolColumn extends FixedColumn<Uint8Array, boolean> {
     super(Uint8Array, "Bool");
   }
 
+  /** @internal Any byte but 0 reads as true. */
+  isExact(i: number): boolean {
+    return (this.data[i] as number) <= 1;
+  }
+
   protected override get(i: number): boolean {
     return this.data[i] !== 0;
   }

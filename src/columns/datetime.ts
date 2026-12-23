@@ -52,6 +52,11 @@ export class Date32Column extends FixedColumn<Int32Array, Date> {
     return new Date((this.data[i] as number) * MS_PER_DAY);
   }
 
+  /** @internal A Date does not reach all days of an Int32. */
+  isExact(i: number): boolean {
+    return Math.abs(this.data[i] as number) <= MAX_MS / MS_PER_DAY;
+  }
+
   protected override put(i: number, value: Date): void {
     this.data[i] = dayOf(value, this.type);
   }
@@ -107,6 +112,13 @@ export class DateTime64Column extends FixedColumn<BigInt64Array, Date> {
     }
     super.append(EPOCH);
     this.data[this.len - 1] = ticks;
+  }
+
+  /** @internal A Date has milliseconds, and does not reach all ticks. */
+  isExact(i: number): boolean {
+    const t = this.data[i] as bigint;
+    if (!this.down && t % this.scale !== 0n) return false;
+    return Math.abs(Number(this.down ? t * this.scale : t / this.scale)) <= MAX_MS;
   }
 
   protected override get(i: number): Date {

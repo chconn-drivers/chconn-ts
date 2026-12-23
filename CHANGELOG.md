@@ -18,7 +18,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 - A `String` or `FixedString` value with an unpaired surrogate is a RangeError: UTF-8 has none, and it was stored as U+FFFD.
 - A finite number too large for a `Float32` or `BFloat16` is a RangeError: it was stored as infinity. `Infinity` itself is taken as before.
 - A `LowCardinality` refuses a value of the wrong kind that has the dictionary key of one it holds, such as `5000` in a `LowCardinality(DateTime)` that holds `new Date(5000)`: it was stored as that value.
-- A `LowCardinality(String)` that was read takes U+FFFD as a value of its own: it was stored as the bytes of a value of the block that are not valid UTF-8, which read the same.
+- A `LowCardinality` that was read stores an appended value whole. It was stored as a value of the block that only reads the same: U+FFFD as bytes that are not valid UTF-8, `new Date(1)` in a `DateTime64(6)` as 1234 microseconds.
 - A `LowCardinality` column of floats keeps `-0` and `0` apart, also in a Native file: the second one of a block became the first. The server itself makes both `0`.
 - An array of `[key, value]` pairs for a `Map` that has a key twice is a RangeError: both were stored, and reading gave only the last.
 - A `Map` with two keys that its type stores as one (`1` and `1 + 2 ** -24` as `Float32`, two spellings of an `IPv6`) is a RangeError: reading gave only the last.

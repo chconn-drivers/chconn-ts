@@ -32,6 +32,11 @@ export class SimpleAggregateFunctionColumn<T> implements Column<T> {
   }
 
   /** @internal */
+  isExact(i: number, value: T): boolean {
+    return this.inner.isExact?.(i, value) ?? true;
+  }
+
+  /** @internal */
   truncate(length: number): void {
     this.inner.truncate(length);
   }

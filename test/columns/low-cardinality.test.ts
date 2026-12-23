@@ -333,3 +333,50 @@ it.each(["LowCardinality(String)", "LowCardinality(SimpleAggregateFunction(any, 
     expect([...c.indices]).toEqual([0, 1, 2, 1, 2]);
   },
 );
+
+/** A LowCardinality column that was read with the dictionary `keys`, one row for each. */
+function readKeys(inner: string, keys: readonly number[][]): LowCardinalityColumn<unknown> {
+  const c = createColumn(`LowCardinality(${inner})`) as LowCardinalityColumn<unknown>;
+  const n = keys.length;
+  const bytes = [...u64(0x600), ...u64(n), ...keys.flat(), ...u64(n), ...keys.keys()];
+  c.decode(new ByteReader(new Uint8Array(bytes)), n);
+  return c;
+}
+
+const i64 = (v: bigint): number[] => [...new Uint8Array(new BigInt64Array([v]).buffer)];
+const i32 = (v: number): number[] => [...new Uint8Array(new Int32Array([v]).buffer)];
+
+it.each<[inner: string, read: number[], value: unknown, stored: number[]]>([
+  ["DateTime64(6)", i64(1234n), new Date(1), i64(1000n)],
+  ["DateTime64(4)", i64(-1n), new Date(-1), i64(-10n)],
+  ["DateTime64(9, 'UTC')", i64(1_000_001n), new Date(1), i64(1_000_000n)],
+  ["SimpleAggregateFunction(max, DateTime64(6))", i64(1234n), new Date(1), i64(1000n)],
+  ["Bool", [2], true, [1]],
+])(
+  "LowCardinality(%s) stores a value whole, not as one it read that looks the same",
+  (inner, read, value, stored) => {
+    const c = readKeys(inner, [read]);
+    expect(c.at(0)).toEqual(value);
+    c.append(value);
+    c.append(value);
+    expect([...c.indices]).toEqual([0, 1, 1]);
+    const w = new ByteWriter();
+    c.dictionary.encode(w);
+    expect([...w.finish()]).toEqual([...read, ...stored]);
+    // An exact one is found.
+    const exact = readKeys(inner, [read, stored]);
+    exact.append(value);
+    expect([...exact.indices]).toEqual([0, 1, 1]);
+  },
+);
+
+it("LowCardinality refuses an invalid Date, also after it read a date that a Date cannot hold", () => {
+  for (const [inner, read] of [
+    ["DateTime64(0)", i64(1n << 62n)],
+    ["Date32", i32(0x7fffffff)],
+  ] as const) {
+    const c = readKeys(inner, [read]);
+    expect(() => c.append(new Date(Number.NaN)), inner).toThrow("invalid Date");
+    expect([c.length, c.dictionary.length]).toEqual([1, 1]);
+  }
+});
