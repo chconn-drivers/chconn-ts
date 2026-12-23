@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createColumn } from "../../src/columns/factory.js";
 import type { LowCardinalityColumn } from "../../src/columns/low-cardinality.js";
+import { FixedStringColumn } from "../../src/columns/string.js";
 import { ByteReader, ByteWriter } from "../../src/internal/bytes.js";
 
 /** Values the TypeScript types refuse, but that a JSON path or a `VariantValue` lets through. */
@@ -116,6 +117,31 @@ describe("a value of another JavaScript type", () => {
 });
 
 describe("a value that would be stored as another", () => {
+  it.each([
+    "\ud800",
+    "a\udc00",
+    "\udc00\ud800",
+    "a longer text of more than 16 characters \ud800",
+    `\u{1f600}\ud83d`,
+    `${"\u6771".repeat(30)}\udc00`,
+    `${"\u6771".repeat(60)}\ud800`,
+  ])("String refuses the unpaired surrogate of %j", (s) => {
+    const c = createColumn("String");
+    c.append("\u{1f600} é \ufffd");
+    expect(() => c.append(s)).toThrow(
+      new RangeError(`${JSON.stringify(s)} has an unpaired surrogate (row 1)`),
+    );
+    c.append("b");
+    expect([c.at(0), c.at(1)]).toEqual(["\u{1f600} é \ufffd", "b"]);
+    for (const type of ["LowCardinality(String)", "Array(String)", "Map(String, String)"]) {
+      const outer = createColumn(type);
+      const v = type.startsWith("Map") ? new Map([["k", s]]) : type.startsWith("Array") ? [s] : s;
+      expect(() => outer.append(v), type).toThrow(RangeError);
+    }
+    expect(() => createColumn("JSON").append({ a: s })).toThrow(RangeError);
+    expect(() => new FixedStringColumn(80).appendString(s)).toThrow(RangeError);
+  });
+
   it.each(["Float32", "Float64", "BFloat16", "Nullable(Float64)"])(
     "LowCardinality(%s) keeps -0 and 0",
     (type) => {
