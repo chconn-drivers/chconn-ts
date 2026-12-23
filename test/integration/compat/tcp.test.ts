@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { type ClickHouseClient, ClickHouseError, type Row } from "../../../src/compat/index.js";
 import { JSON_FORMATS } from "../../../src/compat/render/formats.js";
 import {
+  DATES_OUTSIDE_1900_2299_PRINTED,
   DATETIME64_BEFORE_1900_PRINTED,
   PRETTY_JSON_INLINE_ARRAYS,
   SUBNORMAL_FLOAT_LITERAL,
@@ -131,6 +132,25 @@ describe("compat query() over TCP equals the official client over HTTP", () => {
   afterAll(async () => {
     await o.close();
     await c.close();
+  });
+
+  it("prints dates outside 1900 to 2299, clamped to the years 0000 to 9999", async () => {
+    // Raw values, as the server's date functions saturate. Tokyo has a local mean time before 1887.
+    const secs =
+      "[-62167219201, -62167219200, -60589296000, -3000000000, 10413792000, 253402300799, 253402300800]";
+    const query = `SELECT number AS n, ${secs}[n + 1] AS s,
+        reinterpret(toInt64(s * 1000 + 250), 'DateTime64(3, \\'UTC\\')') AS utc,
+        reinterpret(toInt64(s * 1000 + 250), 'DateTime64(3, \\'Asia/Tokyo\\')') AS tokyo,
+        toDate32('1970-01-01') + toInt32([-800000, -719528, -40000, 120530, 2932896, 2932897, 10000000][n + 1]) AS d
+      FROM numbers(7)`;
+    const params = { query, format: "JSONEachRow" } as const;
+    const got = await (await c.query(params)).text();
+    const server = await (await o.query(params)).text();
+    if (DATES_OUTSIDE_1900_2299_PRINTED) expect(got).toBe(server);
+    else {
+      expect(got).toContain('"tokyo":"0050-01-01 09:18:59.250"');
+      expect(server).not.toContain('"0050-');
+    }
   });
 
   for (const tc of cases) {

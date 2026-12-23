@@ -19,6 +19,7 @@ import { Block } from "../../src/format/block.js";
 import {
   BFloat16Column,
   createColumn,
+  type DateTime64Column,
   DateTimeColumn,
   Float32Column,
   Float64Column,
@@ -513,6 +514,45 @@ describe("Variant, Dynamic and JSON", () => {
     const r = compile(j, { ...DEFAULTS, escapeDotsInKeys: true }, false);
     expect(r.compact(0)).toBe('{"a.b":1,"c%2e":3,"x":{"y.z":2}}');
     expect(r.value(0)).toStrictEqual(JSON.parse(r.compact(0)));
+  });
+});
+
+describe("dates far from now", () => {
+  // As 26.8 prints them: the text stays between the years 0000 and 9999.
+  it.each([
+    [-719528, "0000-01-01"],
+    [-719529, "0000-01-01"],
+    [-719162, "0001-01-01"],
+    [-40000, "1860-06-26"],
+    [120530, "2300-01-01"],
+    [2932896, "9999-12-31"],
+    [2932897, "9999-12-31"],
+    [-2147483648, "0000-01-01"],
+    [2147483647, "9999-12-31"],
+  ])("Date32 of %i days is %s", (days, text) => {
+    const c = createColumn("Date32");
+    c.decode(new ByteReader(new Uint8Array(Int32Array.of(days).buffer)), 1);
+    expect(renderValue(c, 0, DEFAULTS)).toBe(`"${text}"`);
+  });
+
+  it.each([
+    ["UTC", -62167219200n, "0000-01-01 00:00:00"],
+    ["UTC", -62167219201n, "0000-01-01 00:00:00"],
+    ["UTC", -(1n << 63n) / 1000n, "0000-01-01 00:00:00"],
+    ["UTC", 253402300799n, "9999-12-31 23:59:59"],
+    ["UTC", 253402300800n, "9999-12-31 23:59:59"],
+    ["UTC", ((1n << 63n) - 1n) / 1000n, "9999-12-31 23:59:59"],
+    // Local mean time: +9:18:59 and -4:56:02.
+    ["Asia/Tokyo", -62167219200n, "0000-01-01 09:18:59"],
+    ["Asia/Tokyo", -60589296000n, "0050-01-01 09:18:59"],
+    ["America/New_York", -62167219200n, "0000-01-01 00:00:00"],
+    ["America/New_York", -62167132800n, "0000-01-01 19:03:58"],
+    ["Asia/Tokyo", 253402300799n, "9999-12-31 23:59:59"],
+    ["Asia/Tokyo", 10413792000n, "2300-01-01 09:00:00"],
+  ])("DateTime64 in %s of %i s is %s", (tz, sec, text) => {
+    const c = createColumn(`DateTime64(3, '${tz}')`) as DateTime64Column;
+    c.appendTicks(sec * 1000n + 250n);
+    expect(renderValue(c, 0, DEFAULTS)).toBe(`"${text}.250"`);
   });
 });
 

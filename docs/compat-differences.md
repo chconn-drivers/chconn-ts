@@ -205,4 +205,6 @@ Every intentional difference between `chconn/compat` and the official client.
   client decoding the server's bytes gets one per invalid byte).
   On 25.8 and 26.3 the server prints a `DateTime64` before 1900 with its whole seconds clamped to
   `1900-01-01 00:00:00` (`1900-01-01 00:00:00.25` for an instant 0.75 s before 1900), while chconn prints the
-  value it holds (`1899-12-31 23:59:59.25`); the value itself is the same.
+  value it holds (`1899-12-31 23:59:59.25`); the value itself is the same. So for a `DateTime64` after 2299 and a
+  `Date32` outside 1900 to 2299 (`2299-12-31` there): chconn prints the value, within the years 0000 to 9999, as 26.8
+  does.

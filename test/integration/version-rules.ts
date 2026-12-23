@@ -63,6 +63,13 @@ export const BFLOAT16_NEGATIVE_ZERO_STORED = since(26, 8);
 export const DATETIME64_BEFORE_1900_PRINTED = since(26, 8);
 
 /**
+ * Date32 and DateTime64 print as their value from the year 0000 to 9999 (26.8). 25.8 and 26.3 print
+ * any Date32 outside 1900 to 2299 as `2299-12-31`, and a DateTime64 after 2299 within its last day;
+ * the Native values are the same.
+ */
+export const DATES_OUTSIDE_1900_2299_PRINTED = since(26, 8);
+
+/**
  * Pretty `JSON` prints an array of scalars on one line (26.3 and 26.8); 25.8 spreads every array
  * over lines, and writes a `JSON` column's keys as `"key" : value`. compat renders the 26.8 layout.
  */
