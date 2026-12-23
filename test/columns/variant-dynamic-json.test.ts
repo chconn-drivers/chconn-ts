@@ -7,6 +7,7 @@ import { inferJsonValue, JsonColumn } from "../../src/columns/json.js";
 import { Int64Column, UInt8Column } from "../../src/columns/numeric.js";
 import {
   decodeSharedValue,
+  objectFromPaths,
   sharedScratchSize,
   sharedValueColumn,
 } from "../../src/columns/shared-variant.js";
@@ -652,16 +653,49 @@ describe("Variant, Dynamic and JSON edge cases", () => {
     return Buffer.from(w.finish());
   };
 
-  it("nests JSON paths in path order, whatever order they were added in", () => {
-    for (const row of [
-      { "a.b": 2, a: 1 },
-      { a: 1, "a.b": 2 },
-    ]) {
-      const c = new JsonColumn();
-      c.append(row);
-      expect(c.at(0)).toEqual({ a: { b: 2n } });
-      expect(roundTrip(c).out.at(0)).toEqual({ a: { b: 2n } });
+  it("keeps a JSON value and the paths below it, whatever order they were added in", () => {
+    const entries: [string, number][] = [
+      ["a", 1],
+      ["a.b", 2],
+      ["a.b.c", 3],
+      ["a.d.e", 4],
+      ["f.g", 5],
+      ["a b", 6],
+    ];
+    const want = { a: 1n, "a.b": 2n, "a.b.c": 3n, "a.d.e": 4n, f: { g: 5n }, "a b": 6n };
+    for (let shift = 0; shift < entries.length; shift++) {
+      const rotated = [...entries.slice(shift), ...entries.slice(0, shift)];
+      for (const order of [rotated, rotated.toReversed()]) {
+        const c = new JsonColumn();
+        c.append(Object.fromEntries(order));
+        expect(c.at(0)).toEqual(want);
+        const read = roundTrip(c).out.at(0);
+        expect(read).toEqual(want);
+        const again = new JsonColumn();
+        again.append(read as Record<string, unknown>);
+        expect(again.at(0)).toEqual(want);
+      }
     }
+  });
+
+  it("tells an object that is a value from one made of paths", () => {
+    const made = objectFromPaths([
+      ["a.b", 1],
+      ["a", { b: 2 }],
+      ["c", {}],
+      ["c.d.e", 3],
+    ]);
+    expect(made).toEqual({ a: { b: 2 }, "a.b": 1, c: {}, "c.d.e": 3 });
+    expect(objectFromPaths([["__proto__.x", 1]])).toEqual(JSON.parse('{"__proto__":{"x":1}}'));
+  });
+
+  it("refuses a bigint that the Float64 of a JSON array cannot hold", () => {
+    const c = new JsonColumn();
+    expect(() => c.append({ x: [2n ** 62n + 1n, 0.5] })).toThrow(RangeError);
+    expect(() => c.append({ x: [[2n ** 53n + 1n], [0.5]] })).toThrow(/9007199254740993/);
+    expect(c.length).toBe(0);
+    c.append({ x: [2n ** 62n, 0.5] });
+    expect(c.at(0)).toEqual({ x: [2 ** 62, 0.5] });
   });
 
   it("keeps an empty key as an empty path segment, as the server does", () => {

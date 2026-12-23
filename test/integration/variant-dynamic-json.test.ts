@@ -97,6 +97,19 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
     ]);
   });
 
+  it("keeps a JSON value and the paths below it, wherever the server stores them", async () => {
+    const conn = await open();
+    const doc = `'{"a":1,"a.b":2,"a.c":{"d":"x"}}'`;
+    const want = { a: 1n, "a.b": 2n, "a.c.d": "x" };
+    for (const type of ["JSON", "JSON(max_dynamic_paths=1)", "JSON(max_dynamic_paths=0)"]) {
+      const got = await rows(
+        conn,
+        `SELECT ${doc}::${type}, ['{"o":${doc.slice(1, -1)}}']::Array(JSON)`,
+      );
+      expect(got).toEqual([[want, [{ o: want }]]]);
+    }
+  });
+
   it("selects the types nested in Array, Tuple and Map", async () => {
     const conn = await open();
     const got = await rows(
