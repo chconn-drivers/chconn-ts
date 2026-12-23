@@ -4,7 +4,7 @@ import type { Column } from "./column.js";
 import { DynamicColumn } from "./dynamic.js";
 import { MapColumn } from "./map.js";
 import { NullableColumn } from "./nullable.js";
-import { decodeSharedValue, objectFromPaths } from "./shared-variant.js";
+import { decodeSharedValue, encodeSharedValue, objectFromPaths } from "./shared-variant.js";
 import { StringColumn } from "./string.js";
 import { quote, quoteIdent, quoteJsonPath } from "./type-parser.js";
 import { byName, VariantColumn, type VariantValue } from "./variant.js";
@@ -147,11 +147,11 @@ export function inferJsonValue(v: unknown): VariantValue {
 /**
  * JSON: an object per row, stored as typed paths (declared in the type, one column each), dynamic
  * paths (a Dynamic column each, listed in the serialization prefix) and shared data (paths beyond
- * max_dynamic_paths, read only). `at` returns a nested object with dotted paths as nested
+ * max_dynamic_paths). `at` returns a nested object with dotted paths as nested
  * objects (paths below a value as dotted keys, see `objectFromPaths`); NULL and absent paths are
  * left out. `append` flattens nested plain objects into
  * paths: a typed path takes the value as its column does, any other leaf goes to a dynamic path
- * typed by `inferJsonValue`, and null or undefined leaves the path absent (a typed path then gets
+ * typed by `inferJsonValue`, or to shared data once the block has max_dynamic_paths, and null or undefined leaves the path absent (a typed path then gets
  * NULL or its type's default). Paths matching a SKIP are dropped; a SKIP REGEXP is matched as a
  * JavaScript RegExp (anywhere in the path), compiled on the first append that needs it. A path
  * given twice, or a leaf where a typed path continues (`{ a: 1 }` with typed `a.b`), is a
@@ -170,6 +170,9 @@ export class JsonColumn implements Column<Record<string, unknown>> {
   /** The bytes of the dynamic paths as the server sent them, which may not be valid UTF-8. */
   private pathBytes = new Map<string, Uint8Array>();
   private shared = new MapColumn(new StringColumn(), new StringColumn());
+  /** The paths in shared data that `append` keeps there; undefined after decode, until it needs them. */
+  private sharedPaths: Set<string> | undefined;
+  private readonly maxDynamicPaths: number;
   private rows = 0;
 
   constructor(typed: [path: string, column: Column<unknown>][] = [], params: JsonParams = {}) {
@@ -184,6 +187,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     // The server's canonical name: non-default settings, typed paths, SKIPs, SKIP REGEXPs.
     const parts: string[] = [];
     const { maxDynamicTypes, maxDynamicPaths } = params;
+    this.maxDynamicPaths = maxDynamicPaths ?? DEFAULT_MAX_DYNAMIC_PATHS;
     if (maxDynamicTypes !== undefined && maxDynamicTypes !== DEFAULT_MAX_DYNAMIC_TYPES)
       parts.push(`max_dynamic_types=${maxDynamicTypes}`);
     if (maxDynamicPaths !== undefined && maxDynamicPaths !== DEFAULT_MAX_DYNAMIC_PATHS)
@@ -250,9 +254,13 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     const dynamicValues = new Map<string, VariantValue>();
     this.flatten(value, undefined, typedValues, dynamicValues);
     // A block's paths start over: a reset column keeps the last block's for decoding only.
-    if (this.rows === 0) this.dynamic.clear();
+    if (this.rows === 0) {
+      this.dynamic.clear();
+      this.sharedPaths = new Set();
+    }
     const rows = this.rows;
     const added: string[] = [];
+    const shared: [path: string, value: Uint8Array][] = [];
     try {
       this.typed.forEach((c, k) => {
         if (typedValues.has(k)) c.append(typedValues.get(k));
@@ -261,6 +269,10 @@ export class JsonColumn implements Column<Record<string, unknown>> {
       });
       for (const [path, v] of dynamicValues) {
         if (!this.dynamic.has(path)) {
+          if (this.dynamic.size >= this.maxDynamicPaths || this.inSharedData(path)) {
+            shared.push([path, encodeSharedValue(v)]);
+            continue;
+          }
           const d = new DynamicColumn();
           for (let i = 0; i < rows; i++) d.appendDefault();
           this.dynamic.set(path, d);
@@ -269,13 +281,30 @@ export class JsonColumn implements Column<Record<string, unknown>> {
         this.dynamic.get(path)?.append(v);
       }
       for (const [path, d] of this.dynamic) if (!dynamicValues.has(path)) d.appendDefault();
-      this.shared.appendDefault();
+      // The server looks a path up by binary search.
+      shared.sort((a, b) => byName(a[0], b[0]));
+      for (const [path, v] of shared) {
+        this.shared.keyColumn.append(path);
+        (this.shared.valueColumn as StringColumn).appendBytes(v);
+      }
+      this.shared.appendDefault(); // ends the row
       this.rows++;
     } catch (e) {
       for (const p of added) this.dynamic.delete(p);
       this.truncate(rows); // also drops the variants this row added to a Dynamic
       throw e;
     }
+  }
+
+  /** Whether a row read from the server has `path` in shared data: a block has it in one place. */
+  private inSharedData(path: string): boolean {
+    if (this.sharedPaths === undefined) {
+      const keys = this.shared.keyColumn as StringColumn;
+      this.sharedPaths = new Set();
+      for (let i = 0; i < keys.length; i++)
+        this.sharedPaths.add(pathDecoder.decode(keys.bytesAt(i)));
+    }
+    return this.sharedPaths.has(path);
   }
 
   private flatten(
@@ -333,7 +362,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     }
     for (const c of this.typed) if (c.length > length) c.truncate(length);
     for (const c of this.dynamic.values()) if (c.length > length) c.truncate(length);
-    if (this.shared.length > length) this.shared.truncate(length);
+    this.shared.truncate(length);
     this.rows = length;
   }
 
@@ -410,6 +439,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
       for (const c of this.typed) c.decode(r, rows);
       for (const c of this.dynamic.values()) c.decode(r, rows);
       this.shared.decode(r, rows);
+      this.sharedPaths = undefined;
       this.rows = rows;
     } catch (e) {
       r.offset = begin;

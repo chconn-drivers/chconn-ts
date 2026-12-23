@@ -7,6 +7,7 @@ import { inferJsonValue, JsonColumn } from "../../src/columns/json.js";
 import { Int64Column, UInt8Column } from "../../src/columns/numeric.js";
 import {
   decodeSharedValue,
+  encodeSharedValue,
   objectFromPaths,
   sharedScratchSize,
   sharedValueColumn,
@@ -500,6 +501,90 @@ describe("JsonColumn", () => {
     expect(() => typed.append({ a: 5 })).toThrow(RangeError);
     expect(() => typed.append({ a: { b: 1 }, "a.b": 2 })).toThrow(RangeError);
     expect(typed.length).toBe(0);
+  });
+
+  it("encodes shared data values in the server's binary encoding", () => {
+    // The integration tests compare such values with the server's own bytes.
+    for (const [value, hex] of [
+      [-5, "0afbffffffffffffff"],
+      [1n << 63n, "040000000000000080"],
+      [-2.25, "0e00000000000002c0"],
+      [true, "2d01"],
+      ["hello", "150568656c6c6f"],
+      [new Date(1), "13030100000000000000"],
+      [[], "1e1500"],
+      [[["a"], []], "1e1e150201016100"],
+    ] as const) {
+      const v = inferJsonValue(value);
+      const b = encodeSharedValue(v);
+      expect(Buffer.from(b).toString("hex")).toBe(hex);
+      expect(decodeSharedValue(b)).toEqual(v);
+    }
+    expect(() => encodeSharedValue({ type: "Decimal(9, 2)", value: "1" })).toThrow(
+      UnsupportedTypeError,
+    );
+  });
+
+  it("puts the paths past max_dynamic_paths in shared data, sorted by their bytes", () => {
+    const c = createColumn("JSON(max_dynamic_paths=2, t UInt8)") as JsonColumn;
+    const rows = [
+      { t: 1, z: 1n, y: "a", "\u{1f600}": 1n, "\uffee": 2n, b: { c: [1n] } },
+      { t: 2, b: { c: "x" }, a: true },
+      { t: 3, y: "b" },
+      { t: 0 },
+    ];
+    for (const r of rows) c.append(r);
+    expect([...c.dynamicColumns.keys()]).toEqual(["z", "y"]);
+    expect([...c.sharedData.at(0).keys()]).toEqual(["b.c", "\uffee", "\u{1f600}"]);
+    expect([...c.sharedData.at(1).keys()]).toEqual(["a", "b.c"]);
+    expect(all(c)).toEqual(rows);
+    expect(all(roundTrip(c).out)).toEqual(rows);
+    // The next block's paths start over.
+    c.reset();
+    c.append({ a: 1n, z: 2n, y: 3n });
+    expect([...c.dynamicColumns.keys()]).toEqual(["a", "z"]);
+    expect(all(roundTrip(c).out)).toEqual([{ t: 0, a: 1n, z: 2n, y: 3n }]);
+  });
+
+  it("has 1024 dynamic paths when the type does not say", () => {
+    const c = new JsonColumn();
+    const row = Object.fromEntries(Array.from({ length: 1030 }, (_, i) => [`p${i}`, BigInt(i)]));
+    c.append(row);
+    expect(c.dynamicColumns.size).toBe(1024);
+    expect(c.sharedData.at(0).size).toBe(6);
+    expect(c.at(0)).toEqual(row);
+  });
+
+  it("keeps shared data as it was when an append fails or an outer column rolls back", () => {
+    const c = createColumn("Array(JSON(max_dynamic_paths=1))");
+    c.append([{ a: 1n, b: 2n }]);
+    const before = roundTrip(c).bytes;
+    expect(() => c.append([{ a: 3n, b: 4n, c: 5n }, { b: Symbol("x") }])).toThrow(RangeError);
+    expect(roundTrip(c).bytes).toEqual(before);
+    c.append([{ c: 6n }]);
+    expect(all(roundTrip(c).out)).toEqual([[{ a: 1n, b: 2n }], [{ c: 6n }]]);
+  });
+
+  it("appends to a read block, leaving the paths of its shared data there", () => {
+    const type = "JSON(max_dynamic_paths=1)";
+    const source = createColumn(type);
+    source.append({ a: 1n, b: "x" });
+    source.append({});
+    const first = roundTrip(source).out as JsonColumn;
+    // A server block may have fewer dynamic paths than the type allows, next to shared data.
+    const w = new ByteWriter();
+    w.bytes(new Uint8Array([...u64(0), 0, 0, ...u64(1), 1, 0x62, 3, 0x15, 1, 0x78]));
+    const c = createColumn(type) as JsonColumn;
+    const r = new ByteReader(w.finish().slice());
+    c.readPrefix(r);
+    c.decode(r, 1);
+    for (const col of [first, c]) {
+      col.append({ b: "y", d: 2n });
+      expect([...col.dynamicColumns.keys()]).toEqual([col === c ? "d" : "a"]);
+      expect(all(roundTrip(col).out)).toEqual(all(col));
+    }
+    expect(all(first)).toEqual([{ a: 1n, b: "x" }, {}, { b: "y", d: 2n }]);
+    expect(all(c)).toEqual([{ b: "x" }, { b: "y", d: 2n }]);
   });
 
   it("returns typed Variant and Dynamic paths as bare values, as dynamic paths are", () => {

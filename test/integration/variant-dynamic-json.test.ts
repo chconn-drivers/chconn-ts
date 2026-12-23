@@ -3,7 +3,10 @@ import type { Connection } from "../../src/client/channel.js";
 import { parseConnectionUrl } from "../../src/client/config.js";
 import { connect } from "../../src/client/connection.js";
 import type { Column } from "../../src/columns/column.js";
+import { DynamicColumn } from "../../src/columns/dynamic.js";
 import { createColumn } from "../../src/columns/factory.js";
+import { inferJsonValue } from "../../src/columns/json.js";
+import { encodeSharedValue, SharedVariantColumn } from "../../src/columns/shared-variant.js";
 import { ConnectionError, DecodeError } from "../../src/errors.js";
 import { TRANSPORTS, urlOf } from "./transports.js";
 
@@ -28,6 +31,23 @@ function col(type: string, values: unknown[]): Column<unknown> {
   const c = createColumn(type);
   for (const v of values) c.append(v);
   return c;
+}
+
+/** Row `i` of a JSON column: paths in every row, in some, and below another. */
+function pastLimitRow(i: number): Record<string, unknown> {
+  return {
+    id: i,
+    [`k${i % 7}`]: -i,
+    ...(i % 2 === 0 && { s: ["x", 'y"q\\', "é"][i % 3] }),
+    ...(i % 3 === 0 && { o: { f: i + 0.5, b: i % 2 === 1 } }),
+    ...(i % 5 === 0 && { arr: [i, -1] }),
+  };
+}
+
+async function expectSaneMemory(conn: Connection): Promise<void> {
+  const got = await rows(conn, "SELECT value FROM system.metrics WHERE metric = 'MemoryTracking'");
+  expect(got).toHaveLength(1);
+  expect(Number(got[0]?.[0])).toBeLessThan(16 * 2 ** 30);
 }
 
 describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (transport) => {
@@ -315,6 +335,167 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
     ]);
     await conn.exec(`DROP TABLE ${t}`);
   });
+
+  it("encodes shared data values as the server does", async () => {
+    const conn = await open();
+    for (const [expr, value] of [
+      ["'é\\'x'", "é'x"],
+      ["''", ""],
+      ["true", true],
+      ["CAST(-5 AS Int64)", -5],
+      ["toUInt64('18446744073709551615')", (1n << 64n) - 1n],
+      ["toFloat64(-2.25)", -2.25],
+      ["toDateTime64('2024-05-06 07:08:09.123', 3)", new Date("2024-05-06T07:08:09.123Z")],
+      ["CAST([1, -2] AS Array(Int64))", [1, -2]],
+      ["CAST([] AS Array(String))", []],
+      ["CAST([['a'], [], ['b', 'c']] AS Array(Array(String)))", [["a"], [], ["b", "c"]]],
+    ] as const) {
+      const d = new DynamicColumn("Dynamic(max_types=0)");
+      const sql = `SELECT CAST(${expr} AS Dynamic(max_types=0))`;
+      for await (const b of await conn.query(sql, { into: [d] })) expect(b.rows).toBe(1);
+      const shared = d.variant.variants.find((c) => c instanceof SharedVariantColumn);
+      expect(shared?.length, expr).toBe(1);
+      expect(shared?.inner.bytesAt(0), expr).toEqual(encodeSharedValue(inferJsonValue(value)));
+    }
+  });
+
+  for (const engine of ["Memory", "MergeTree ORDER BY id"]) {
+    it.each([0, 1, 3, 1024])(
+      `inserts blocks with more JSON paths than max_dynamic_paths=%i into ${engine}`,
+      async (limit) => {
+        const conn = await open();
+        const type = limit === 1024 ? "JSON" : `JSON(max_dynamic_paths=${limit})`;
+        const types = [
+          "UInt32",
+          type,
+          `Array(${type})`,
+          `Map(String, ${type})`,
+          `Tuple(x ${type})`,
+        ] as const;
+        const t = `chconn_ts_json_past_${transport}`;
+        for (const name of ["ours", "ref"]) {
+          await conn.exec(`DROP TABLE IF EXISTS ${t}_${name}`);
+          await conn.exec(
+            `CREATE TABLE ${t}_${name} (id ${types[0]}, j ${types[1]}, a ${types[2]}, m ${types[3]},
+            t ${types[4]}) ENGINE = ${engine}`,
+          );
+        }
+        const ids = [...Array(120).keys()];
+        const ins = await conn.insertStream(`INSERT INTO ${t}_ours VALUES`);
+        for (const block of [ids.slice(0, 40), ids.slice(40, 80), ids.slice(80)]) {
+          await ins.write({
+            id: col(types[0], block),
+            j: col(types[1], block.map(pastLimitRow)),
+            a: col(
+              types[2],
+              block.map((i) => [pastLimitRow(i), pastLimitRow(i + 1000)]),
+            ),
+            m: col(
+              types[3],
+              block.map((i) => new Map([["k", pastLimitRow(i)]])),
+            ),
+            t: col(
+              types[4],
+              block.map((i) => ({ x: pastLimitRow(i + 1000) })),
+            ),
+          });
+        }
+        await ins.end();
+        // The same rows as JSON text, which the server parses.
+        await conn.exec(`DROP TABLE IF EXISTS ${t}_text`);
+        await conn.exec(`CREATE TABLE ${t}_text (id UInt32, s String, s2 String) ENGINE = Memory`);
+        await conn.insert(`INSERT INTO ${t}_text VALUES`, {
+          id: col("UInt32", ids),
+          s: col(
+            "String",
+            ids.map((i) => JSON.stringify(pastLimitRow(i))),
+          ),
+          s2: col(
+            "String",
+            ids.map((i) => JSON.stringify(pastLimitRow(i + 1000))),
+          ),
+        });
+        await conn.exec(
+          `INSERT INTO ${t}_ref SELECT id, s::${type}, [s::${type}, s2::${type}],
+          map('k', s::${type}), tuple(s2::${type}) FROM ${t}_text`,
+        );
+        if (engine !== "Memory") {
+          for (const name of ["ours", "ref"]) await conn.exec(`OPTIMIZE TABLE ${t}_${name} FINAL`);
+        }
+        const jsons = ["j", "a[1]", "a[2]", "m['k']", "t.x"];
+        // The server reads every array as one of Nullable elements.
+        const view = (name: string) =>
+          rows(
+            conn,
+            `SELECT id, ${jsons.map((j) => `toJSONString(${j}), replaceAll(toString(JSONAllPathsWithTypes(${j})), 'Nullable(Int64)', 'Int64')`).join(", ")},
+            arraySort(arrayConcat(JSONDynamicPaths(j), JSONSharedDataPaths(j)))
+            FROM ${t}_${name} ORDER BY id`,
+          );
+        const ours = await view("ours");
+        expect(ours).toHaveLength(120);
+        expect(ours).toEqual(await view("ref"));
+        const dynamic = await rows(conn, `SELECT max(length(JSONDynamicPaths(j))) FROM ${t}_ours`);
+        expect(Number(dynamic[0]?.[0])).toBeLessThanOrEqual(limit);
+        expect(await rows(conn, `SELECT j FROM ${t}_ours ORDER BY id`)).toEqual(
+          await rows(conn, `SELECT j FROM ${t}_ref ORDER BY id`),
+        );
+        for (const name of ["ours", "ref", "text"]) await conn.exec(`DROP TABLE ${t}_${name}`);
+        await expectSaneMemory(conn);
+      },
+    );
+
+    it(`inserts blocks past the default max_dynamic_paths into ${engine}`, async () => {
+      const conn = await open();
+      const t = `chconn_ts_json_default_${transport}`;
+      await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+      await conn.exec(`CREATE TABLE ${t} (id UInt8, j JSON) ENGINE = ${engine}`);
+      const ins = await conn.insertStream(`INSERT INTO ${t} VALUES`);
+      const want: string[] = [];
+      for (let block = 0; block < 3; block++) {
+        const row: Record<string, number> = {};
+        for (let i = 0; i < 1500; i++) row[`p${block}_${String(i).padStart(4, "0")}`] = i;
+        want.push(JSON.stringify(row));
+        await ins.write({ id: col("UInt8", [block]), j: col("JSON", [row]) });
+      }
+      await ins.end();
+      if (engine !== "Memory") await conn.exec(`OPTIMIZE TABLE ${t} FINAL`);
+      const settings = { output_format_json_quote_64bit_integers: 0 };
+      const got = await rows(
+        conn,
+        `SELECT toJSONString(j), arrayDistinct(mapValues(JSONAllPathsWithTypes(j)))
+          FROM ${t} ORDER BY id`,
+        settings,
+      );
+      expect(got).toEqual(want.map((w) => [w, ["Int64"]]));
+      await conn.exec(`DROP TABLE ${t}`);
+      await expectSaneMemory(conn);
+    });
+
+    it(`inserts a read JSON block with shared data and rows appended to it into ${engine}`, async () => {
+      const conn = await open();
+      const type = "JSON(max_dynamic_paths=1)";
+      const t = `chconn_ts_json_reinsert_${transport}`;
+      await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+      await conn.exec(`CREATE TABLE ${t} (id UInt8, j ${type}) ENGINE = ${engine}`);
+      const j = createColumn(type);
+      const sql = `SELECT '{"a":1,"b":"x","d":"2024-01-02"}'::${type}`;
+      for await (const b of await conn.query(sql, { into: [j] })) expect(b.rows).toBe(1);
+      j.append({ a: 2, b: "y", c: 1.5 });
+      const ins = await conn.insertStream(`INSERT INTO ${t} VALUES`);
+      for (const id of [0, 2]) await ins.write({ id: col("UInt8", [id, id + 1]), j });
+      await ins.end();
+      const want = [
+        ['{"a":1,"b":"x","d":"2024-01-02"}', "x"],
+        ['{"a":2,"b":"y","c":1.5}', "y"],
+      ];
+      const settings = { output_format_json_quote_64bit_integers: 0 };
+      expect(
+        await rows(conn, `SELECT toJSONString(j), toString(j.b) FROM ${t} ORDER BY id`, settings),
+      ).toEqual([...want, ...want]);
+      await conn.exec(`DROP TABLE ${t}`);
+      await expectSaneMemory(conn);
+    });
+  }
 
   it("throws DecodeError for the flattened and string serializations", async () => {
     // A decode error leaves the connection unusable: a fresh one for each query.
