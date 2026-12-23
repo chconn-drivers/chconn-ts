@@ -220,7 +220,11 @@ class Factory {
           inner = this.inner(inner, inner.args[0]);
           nullable = true;
         }
-        if (COMPOSITE.has(inner.name)) this.bad(node, "can only wrap a non-composite type");
+        let stored = inner;
+        while (stored.name === "SimpleAggregateFunction") {
+          stored = this.inner(stored, stored.args[1]);
+        }
+        if (COMPOSITE.has(stored.name)) this.bad(node, "can only wrap a non-composite type");
         return new LowCardinalityColumn(this.build(inner, depth + (nullable ? 2 : 1)), nullable);
       }
       case "Array":
