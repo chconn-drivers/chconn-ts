@@ -37,7 +37,11 @@ class Parser {
   private pos = 0;
   private depth = 0;
 
-  constructor(private readonly src: string) {}
+  /** `sent`: `src` was written by a server. */
+  constructor(
+    private readonly src: string,
+    private readonly sent: boolean,
+  ) {}
 
   parseAll(): TypeNode {
     const node = this.type();
@@ -114,8 +118,10 @@ class Parser {
       return { kind: "type", node: this.afterName(name) };
     }
     const first = this.ident();
-    if (first.toUpperCase() === "SKIP") {
+    // A server writes the keyword in capitals, and before 25.8 a typed path `skip` without quotes.
+    if (first === "SKIP" || (!this.sent && first.toUpperCase() === "SKIP")) {
       this.ws();
+      const begin = this.pos;
       const next = this.src[this.pos];
       if (next === "`" || isIdentStart(next)) {
         if (next !== "`") {
@@ -128,7 +134,11 @@ class Parser {
           this.pos = at;
         }
         const p = this.path(next === "`" ? this.quoted("`") : this.ident());
-        return { kind: "skip", regexp: false, value: p };
+        this.ws();
+        if (!this.sent || this.src[this.pos] !== "(") {
+          return { kind: "skip", regexp: false, value: p };
+        }
+        this.pos = begin; // the type of a typed path
       }
     }
     const name = this.path(first);
@@ -220,7 +230,13 @@ export function checkText(s: string, what: string): void {
 
 export function parseType(type: string): TypeNode {
   checkText(type, "type");
-  return new Parser(type).parseAll();
+  return new Parser(type, false).parseAll();
+}
+
+/** @internal `parseType` for a type that a server wrote: see `Parser.arg` for JSON's `skip`. */
+export function parseSentType(type: string): TypeNode {
+  checkText(type, "type");
+  return new Parser(type, true).parseAll();
 }
 
 /** Single-quotes `s` as ClickHouse writes it in type strings (see UNESCAPE). */
@@ -292,7 +308,7 @@ export function sortEnums(t: TypeNode): TypeNode {
 /** @internal Whether the server lists the values of an Enum in the type string `type` otherwise. */
 export function hasUnsortedEnum(type: string): boolean {
   if (!type.includes("Enum")) return false;
-  const t = parseType(type);
+  const t = parseSentType(type);
   return formatType(sortEnums(t)) !== formatType(t);
 }
 

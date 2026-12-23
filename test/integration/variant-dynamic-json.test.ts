@@ -485,6 +485,27 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
     );
   });
 
+  // 24.8 writes the path without quotes, and reads that as the keyword.
+  it("reads and writes back a typed JSON path skip", async () => {
+    const conn = await open();
+    const settings = { allow_experimental_json_type: 1 };
+    const t = `chconn_ts_json_skip_${transport}`;
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    const type = "JSON(`skip` UInt8, SKIP b)";
+    await conn.exec(`CREATE TABLE ${t} (j ${type}) ENGINE = Memory`, { settings });
+    const j = createColumn(type);
+    j.append({ skip: 7, a: 1, b: 2 });
+    await conn.insert(`INSERT INTO ${t}`, { j }, { settings });
+    let read: Column<unknown> | undefined;
+    for await (const b of await conn.query(`SELECT j FROM ${t}`, { settings })) read = b.columns[0];
+    expect(read?.type).toBe(type);
+    expect(read?.at(0)).toEqual({ skip: 7, a: 1n });
+    await conn.insert(`INSERT INTO ${t}`, { j: read as Column<unknown> }, { settings });
+    const got = await rows(conn, `SELECT toString((j.skip, j.a::Int64)) FROM ${t}`, settings);
+    expect(got).toEqual([["(7,1)"], ["(7,1)"]]);
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
   it("encodes shared data values as the server does", async () => {
     const conn = await open();
     for (const [expr, value] of [

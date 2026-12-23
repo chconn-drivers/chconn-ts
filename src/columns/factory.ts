@@ -33,6 +33,7 @@ import { TupleColumn } from "./tuple.js";
 import {
   formatType,
   MAX_TYPE_DEPTH,
+  parseSentType,
   parseType,
   type TypeArg,
   type TypeNode,
@@ -333,7 +334,7 @@ export function createSentColumn(type: string): Column<unknown> {
 }
 
 function create(type: string, sent: boolean): Column<unknown> {
-  const node = parseType(type);
+  const node = sent ? parseSentType(type) : parseType(type);
   try {
     return new Factory(type, sent).build(node, 1);
   } catch (e) {

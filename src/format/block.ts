@@ -1,6 +1,6 @@
 import type { Column } from "../columns/column.js";
 import { createSentColumn } from "../columns/factory.js";
-import { formatType, parseType, sortEnums } from "../columns/type-parser.js";
+import { formatType, parseSentType, sortEnums } from "../columns/type-parser.js";
 import { ChconnError, DecodeError, NeedMoreData } from "../errors.js";
 import type { ByteReader, ByteWriter, ServerVersion } from "../internal/bytes.js";
 
@@ -127,7 +127,7 @@ export function decodeBlock(
       } else {
         col = into[i] as Column<unknown>;
         if (type !== col.type) {
-          const canonical = wire(() => formatType(sortEnums(parseType(type))));
+          const canonical = wire(() => formatType(sortEnums(parseSentType(type))));
           // Also one that names an Enum so that its Variant has another order.
           if (canonical !== col.type) {
             throw new DecodeError(

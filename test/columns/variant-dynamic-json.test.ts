@@ -95,6 +95,42 @@ describe("type parser: Variant, Dynamic and JSON arguments", () => {
     );
   });
 
+  it.each([
+    ["JSON(skip UInt8)", "JSON(`skip` UInt8)"],
+    [
+      "JSON(a Int8, skip Array(UInt8), SKIP skip, SKIP REGEXP 'x')",
+      "JSON(a Int8, `skip` Array(UInt8), SKIP skip, SKIP REGEXP 'x')",
+    ],
+    ["JSON(SKIP Array(UInt8))", "JSON(`SKIP` Array(UInt8))"],
+    ["JSON(skip Enum8('a' = 1))", "JSON(`skip` Enum8('a' = 1))"],
+    ["JSON(SKIP `a.b`, SKIP c)", "JSON(SKIP `a.b`, SKIP c)"],
+  ])("reads a typed path skip that a server wrote without quotes: %s", (sent, type) => {
+    // One row: each typed path's default, then no dynamic path.
+    const c = createColumn(type);
+    c.append({});
+    const w = new ByteWriter();
+    encodeBlock(w, { c });
+    const bytes = w.finish().slice();
+    const head = [1, 1, ...str("c")];
+    const data = bytes.subarray(head.length + str(type).length);
+    const old = (): ByteReader => new ByteReader(new Uint8Array([...head, ...str(sent), ...data]));
+    const read = decodeBlock(old()).columns[0] as Column<unknown>;
+    expect(read.type).toBe(type);
+    expect(decodeBlock(old(), [createColumn(type)]).columns[0]?.type).toBe(type);
+    const again = new ByteWriter();
+    encodeBlock(again, { c: read });
+    expect(again.finish()).toEqual(bytes);
+    // In a Dynamic's list too.
+    const d = new DynamicColumn();
+    d.readPrefix(
+      new ByteReader(new Uint8Array([...u64(1), 1, 1, ...str(sent), ...u64(0), ...data])),
+    );
+    expect(d.variant.variants[0]?.type).toBe(type);
+    // By hand it is the keyword.
+    expect(createColumn("JSON(skip UInt8)").type).toBe("JSON(SKIP UInt8)");
+    expect(d.variant.indexOf("JSON(skip UInt8)")).toBe(-1);
+  });
+
   it("keeps SKIP a plain name outside JSON", () => {
     expect(parseType("Tuple(SKIP String)").args).toEqual([
       { kind: "named", name: "SKIP", node: { name: "String", args: [] } },
