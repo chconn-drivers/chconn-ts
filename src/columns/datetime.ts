@@ -38,7 +38,7 @@ export class DateColumn extends FixedColumn<Uint16Array, Date> {
 
 /**
  * Int32 days since the epoch. The server stores every day a `Date` holds, but outside 1900-01-01
- * to 2299-12-31 some of its date functions and, before 26.8, its text give another date.
+ * to 2299-12-31 some of its date functions and, before 26.7, its text give another date.
  */
 export class Date32Column extends FixedColumn<Int32Array, Date> {
   constructor() {

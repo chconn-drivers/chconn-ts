@@ -73,7 +73,7 @@ describe.each(TRANSPORTS)("Connection.insert over %s (integration)", (transport)
       d: col("Date32", vals),
       t: col("DateTime64(3, 'UTC')", vals),
     });
-    // The server's text of them is another date before 26.8: compare the stored numbers.
+    // The server's text of them is another date before 26.7: compare the stored numbers.
     const got = await rows(conn, `SELECT d, toInt32(d), t, reinterpretAsInt64(t) FROM ${t}`);
     const day = (v: Date) => Math.floor(v.getTime() / 86_400_000);
     expect(got).toEqual(
