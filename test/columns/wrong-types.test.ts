@@ -21,7 +21,23 @@ const WRONG: [type: string, valid: unknown, wrong: unknown[]][] = [
   ["Array(Nullable(Float64))", [1, null], [[true, null]]],
 ];
 
+/** A Date's method, with a result no Date gives. */
+const NOT_A_TIME = [Infinity, -Infinity, Number.NaN, 1e300, undefined, null, "5", 5n].map((ms) => ({
+  getTime: () => ms,
+}));
+
 describe("a value of another JavaScript type", () => {
+  it.each(["Date", "Date32", "DateTime", "DateTime64(0)", "DateTime64(9)"])(
+    "%s refuses a time that no Date has",
+    (type) => {
+      const c = createColumn(type);
+      c.append(new Date(0));
+      for (const v of NOT_A_TIME)
+        expect(() => c.append(v), String(v.getTime())).toThrow(RangeError);
+      expect(c.length).toBe(1);
+    },
+  );
+
   it.each(WRONG)("%s refuses it and keeps its rows", (type, valid, wrong) => {
     for (const v of wrong) {
       const c = createColumn(type);

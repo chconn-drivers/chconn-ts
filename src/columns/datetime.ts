@@ -3,6 +3,8 @@ import { quote } from "./type-parser.js";
 
 const MS_PER_DAY = 86_400_000;
 const EPOCH = new Date(0);
+/** The last time a Date holds. */
+const MAX_MS = 8.64e15;
 
 const DATE_MAX = Date.UTC(2149, 5, 6) / MS_PER_DAY;
 
@@ -10,8 +12,8 @@ function msOf(value: Date, type: string): number {
   if (typeof value?.getTime !== "function") {
     throw new RangeError(`${String(value)} is not a valid ${type}`);
   }
-  const ms = value.getTime();
-  if (Number.isNaN(ms)) throw new RangeError("invalid Date");
+  const ms: unknown = value.getTime();
+  if (typeof ms !== "number" || !(Math.abs(ms) <= MAX_MS)) throw new RangeError("invalid Date");
   return ms;
 }
 
