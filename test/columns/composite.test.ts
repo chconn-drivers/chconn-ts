@@ -149,12 +149,22 @@ describe("appendDefault", () => {
     });
   }
 
-  it("Enum8 default is zero bytes even if 0 is not an entry", () => {
+  it("Enum8 default is its lowest entry, as on the server", () => {
     const mk = () => new EnumColumn(8, [["a", 1]]);
     const c = mk();
     c.appendDefault();
-    expect(hex(bytesOf(c))).toBe("00");
-    expect(() => c.at(0)).toThrow(DecodeError);
+    expect(hex(bytesOf(c))).toBe("01");
+    expect(c.at(0)).toBe("a");
+  });
+
+  it.each([
+    "Nullable(Tuple(Enum8('ok' = 1)))",
+    "Nullable(Tuple(Tuple(a Enum8('ok' = 1))))",
+    "Nullable(SimpleAggregateFunction(any, Enum8('ok' = 1)))",
+  ])("the Enum under a NULL of a %s is zero bytes", (type) => {
+    const c = createColumn(type);
+    c.append(null);
+    expect(hex(bytesOf(c))).toBe("01 00");
   });
 
   it("Nullable(Enum8) with a null round-trips", () => {

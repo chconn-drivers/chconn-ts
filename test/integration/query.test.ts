@@ -107,6 +107,35 @@ describe.each(TRANSPORTS)("Connection.query over %s (integration)", (transport) 
     await conn.exec("DROP TABLE chconn_ts_query_nested");
   });
 
+  // The rows a sparse column leaves out are 0, not the default of the type, its lowest entry.
+  it("reads 0 for the rows that a sparse Enum column leaves out", async () => {
+    const conn = await open();
+    const t = `chconn_ts_sparse_enum_${transport}`;
+    const e = "Enum8('a' = -1, 'z' = 0, 'b' = 1)";
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    await conn.exec(
+      `CREATE TABLE ${t} (n UInt8, e ${e}, t Tuple(x ${e})) ENGINE = MergeTree ORDER BY n
+        SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5`,
+    );
+    await conn.exec(
+      `INSERT INTO ${t} SELECT number, if(number = 7, 'b', 'z') AS e, tuple(e) FROM numbers(20)`,
+    );
+    expect(
+      await one(
+        conn,
+        `SELECT serialization_kind FROM system.parts_columns
+          WHERE database = currentDatabase() AND table = '${t}' AND active AND column = 'e'`,
+      ),
+    ).toBe("Sparse");
+    const want = Array.from({ length: 20 }, (_, n) => (n === 7 ? "b" : "z"));
+    const sql = `SELECT e, t FROM ${t} ORDER BY n`;
+    expect(await rows(await conn.query(sql))).toEqual(want.map((v) => [v, { x: v }]));
+    const into = [createColumn(e), createColumn(`Tuple(x ${e})`)];
+    for (const c of into) c.appendDefault();
+    expect(await rows(await conn.query(sql, { into }))).toEqual(want.map((v) => [v, { x: v }]));
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
   it("decodes every block into `into`", async () => {
     const conn = await open();
     const n = createColumn("UInt64");

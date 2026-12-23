@@ -1,7 +1,9 @@
 import { DecodeError } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { createColumn } from "./factory.js";
+import { ordersAs } from "./server-names.js";
 import { hasUnsortedEnum, parseType, type TypeNode } from "./type-parser.js";
 
 /** A Variant or Dynamic row: the type of the value's variant, and the value as that column reads it. */
@@ -48,8 +50,8 @@ export function canonicalType(type: string): string | undefined {
   return name ?? undefined;
 }
 
-/** Why the server does not allow `type` inside a Variant (or Dynamic), or undefined. */
-function notAVariantMember(type: string): string | undefined {
+/** @internal Why the server does not allow `type` inside a Variant (or Dynamic), or undefined. */
+export function notAVariantMember(type: string): string | undefined {
   let node: TypeNode;
   try {
     node = parseType(type);
@@ -157,6 +159,15 @@ export class VariantColumn implements Column<VariantValue | null> {
 
   /** Appends to the variant whose type is `value.type` (any spelling the type parser reads). */
   append(value: VariantValue | null): void {
+    const row = this.length;
+    try {
+      this.add(value);
+    } catch (e) {
+      throw atRow(e, row);
+    }
+  }
+
+  private add(value: VariantValue | null): void {
     if (value === null) {
       this.push(NULL_DISCRIMINATOR, 0);
       return;
@@ -168,19 +179,23 @@ export class VariantColumn implements Column<VariantValue | null> {
     this.push(d, col.length - 1);
   }
 
+  /** @internal Adds the row whose value was appended to `col`, one of the variants. */
+  addRowOf(col: Column<unknown>): void {
+    this.push(this.cols.indexOf(col), col.length - 1);
+  }
+
   /** @internal The index of the variant of type `type`, or -1. */
   indexOf(type: string): number {
     let d = this.names.indexOf(type);
+    // A name as an old server wrote it can be another type here: JSON(skip UInt8).
+    if (d >= 0 && this.cols[d]?.type === type) return d;
     // A type that was read may have another order than createColumn gives it.
-    if (d < 0) d = this.cols.findIndex((c) => c.type === type);
-    if (d < 0) {
-      const canonical = canonicalType(type);
-      if (canonical !== undefined) {
-        d = this.names.indexOf(canonical);
-        if (d < 0) d = this.cols.findIndex((c) => c.type === canonical);
-      }
-    }
-    return d;
+    d = this.cols.findIndex((c) => c.type === type);
+    if (d >= 0) return d;
+    const canonical = canonicalType(type);
+    if (canonical === undefined) return -1;
+    d = this.cols.findIndex((c) => c.type === canonical);
+    return d >= 0 ? d : this.cols.findIndex((c) => canonicalType(c.type) === canonical);
   }
 
   /**
@@ -205,18 +220,18 @@ export class VariantColumn implements Column<VariantValue | null> {
     return d;
   }
 
-  /** @internal Removes the variants with no rows, except `keep`, renumbering the rows. */
-  dropEmpty(keep?: Column<unknown>): void {
+  /** @internal Removes `gone`, variants with no rows, renumbering the rows. */
+  drop(gone: ReadonlySet<Column<unknown>>): void {
     const to: number[] = [];
     const cols: Column<unknown>[] = [];
     const names: string[] = [];
     this.cols.forEach((c, d) => {
-      if (c.length === 0 && c !== keep) return;
+      if (gone.has(c)) return;
       to[d] = cols.length;
       cols.push(c);
       names.push(this.names[d] as string);
     });
-    if (cols.length === this.cols.length || cols.length === 0) return;
+    if (cols.length === this.cols.length) return;
     for (let i = 0; i < this.len; i++) {
       const d = this.disc[i] as number;
       if (d !== NULL_DISCRIMINATOR) this.disc[i] = to[d] as number;
@@ -272,6 +287,14 @@ export class VariantColumn implements Column<VariantValue | null> {
 
   /** @internal */
   writePrefix(w: ByteWriter): void {
+    // Types that were read have the order of the server they came from.
+    const types = this.cols.map((c) => c.type);
+    if (w.server !== undefined && !ordersAs(types, w.server)) {
+      const { major, minor } = w.server;
+      throw new RangeError(
+        `server ${major}.${minor} orders these types differently: ${types.join(", ")}`,
+      );
+    }
     w.u64(BASIC_MODE);
     for (const c of this.cols) c.writePrefix(w);
   }

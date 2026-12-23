@@ -1,6 +1,9 @@
 import { DecodeError } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
+import { SimpleAggregateFunctionColumn } from "./simple-aggregate.js";
+import { isForeignBytes } from "./string.js";
 
 const KEYS_SERIALIZATION_VERSION = 1n;
 const NEED_GLOBAL_DICTIONARY = 1 << 8;
@@ -9,8 +12,11 @@ const HAS_ADDITIONAL_KEYS = 1 << 9;
 const WRITE_FLAGS = HAS_ADDITIONAL_KEYS | (1 << 10);
 const INDEX_BYTES = [1, 2, 4, 8] as const;
 
+/** The key of -0 in a column of floats: a Map takes it for 0. The server makes both 0; `at` does not. */
+const NEGATIVE_ZERO = Symbol("-0");
+
 /** Map key for deduplicating dictionary values. */
-function dedupeKey(v: unknown): string | number | bigint | boolean {
+function dedupeKey(v: unknown, type: string): string | number | bigint | boolean {
   switch (typeof v) {
     case "string":
     case "number":
@@ -18,15 +24,16 @@ function dedupeKey(v: unknown): string | number | bigint | boolean {
     case "boolean":
       return v;
   }
-  if (v instanceof Date) return v.getTime();
-  if (v instanceof Uint8Array) {
+  // Those of another realm (`node:vm`, an iframe) too, as DateTime and FixedString take them.
+  if (typeof (v as Date | null)?.getTime === "function") return (v as Date).getTime();
+  if (v instanceof Uint8Array || isForeignBytes(v)) {
     let s = "";
     for (let i = 0; i < v.length; i += 8192) {
       s += String.fromCharCode(...v.subarray(i, i + 8192));
     }
     return s;
   }
-  throw new TypeError("LowCardinality cannot deduplicate this value type");
+  throw new RangeError(`${String(v)} is not a valid ${type}`);
 }
 
 /** A row of a LowCardinality column: `T`, or `T | null` when nullable. */
@@ -41,11 +48,25 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   readonly type: string;
   readonly dictionary: Column<T>;
   private readonly nullable: boolean;
+  private readonly floats: boolean;
   private idx = new Uint32Array(0);
   private len = 0;
   private keys = new Map<unknown, number>();
+  /**
+   * `keys` of the values that are objects, a Date or bytes: their keys are numbers and strings too,
+   * which a value of the wrong kind could match.
+   */
+  private objectKeys = new Map<unknown, number>();
   /** False after decode: `keys` must be rebuilt from the dictionary before use. */
   private keysValid = true;
+  /** The row that added each key, from key `firstAdded` on: the ones before were read. */
+  private addedAt = new Uint32Array(0);
+  /**
+   * What `keys` or `objectKeys` has for each of these: made of the value as given, where the
+   * dictionary can hold another one (1.1 as a Float32).
+   */
+  private addedKeys: unknown[] = [];
+  private firstAdded = 0;
   /**
    * Dictionary values already read by `at`, by key: decoding a string once per key, not per row.
    * Only primitives, so rows never share an object. Cleared whenever the dictionary is replaced;
@@ -57,6 +78,9 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   constructor(dictionary: Column<T>, nullable?: N) {
     this.dictionary = dictionary;
     this.nullable = nullable === true;
+    let stored: Column<unknown> = dictionary;
+    while (stored instanceof SimpleAggregateFunctionColumn) stored = stored.inner;
+    this.floats = /^B?Float/.test(stored.type);
     this.type = this.nullable
       ? `LowCardinality(Nullable(${dictionary.type}))`
       : `LowCardinality(${dictionary.type})`;
@@ -91,7 +115,13 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
       this.push(0);
       return;
     }
-    this.push(this.keyFor(value as T));
+    let key: number;
+    try {
+      key = this.keyFor(value as T);
+    } catch (e) {
+      throw atRow(e, this.len); // not the dictionary's row
+    }
+    this.push(key);
   }
 
   /** @internal Nullable: null; otherwise the dictionary type's default. */
@@ -103,10 +133,13 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.ensureKeys();
     const n = this.dictionary.length;
     this.dictionary.appendDefault();
-    const key = dedupeKey(this.dictionary.at(n));
-    const existing = this.keys.get(key);
+    const v = this.dictionary.at(n);
+    const key = this.keyOf(v);
+    const keys = this.keysOf(v);
+    const existing = keys.get(key);
     if (existing === undefined) {
-      this.keys.set(key, n);
+      keys.set(key, n);
+      this.added(n, key);
       this.push(n);
     } else {
       this.dictionary.truncate(n);
@@ -114,12 +147,22 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     }
   }
 
-  /** @internal Truncates the rows; the dictionary may keep now-unused keys. */
+  /** @internal Also drops the dictionary keys that the dropped rows added. */
   truncate(length: number): void {
     if (length < 0 || length > this.len) {
       throw new RangeError(`cannot truncate to ${length}: length is ${this.len}`);
     }
     this.len = length;
+    let keep = this.dictionary.length;
+    while (keep > this.firstAdded && (this.addedAt[keep - 1] as number) >= length) keep--;
+    if (keep === this.dictionary.length) return;
+    for (let k = keep; k < this.dictionary.length; k++) {
+      const key = this.addedKeys[k - this.firstAdded];
+      for (const keys of [this.keys, this.objectKeys]) if (keys.get(key) === k) keys.delete(key);
+    }
+    this.addedKeys.length = keep - this.firstAdded;
+    this.dictionary.truncate(keep);
+    this.decoded.length = Math.min(this.decoded.length, keep);
   }
 
   reset(): void {
@@ -221,25 +264,47 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     }
     this.idx = idx;
     this.len = rows;
-    this.keys.clear();
+    this.clearKeys();
     this.keysValid = false;
+    this.firstAdded = this.dictionary.length;
+    this.addedKeys = [];
   }
 
   private resetDictionary(): void {
     this.decoded = [];
     this.dictionary.reset();
-    this.keys.clear();
+    this.clearKeys();
     this.keysValid = true;
     // Key 0 is the null placeholder: the dictionary's default value.
-    if (this.nullable) this.dictionary.appendDefault();
+    if (this.nullable) this.dictionary.appendDefault(true);
+    this.firstAdded = this.dictionary.length;
+    this.addedKeys = [];
+  }
+
+  private keysOf(value: unknown): Map<unknown, number> {
+    return typeof value === "object" ? this.objectKeys : this.keys;
+  }
+
+  private clearKeys(): void {
+    this.keys.clear();
+    this.objectKeys.clear();
+  }
+
+  private keyOf(value: unknown): unknown {
+    if (value === 0 && this.floats && Object.is(value, -0)) return NEGATIVE_ZERO;
+    return dedupeKey(value, this.type);
   }
 
   private ensureKeys(): void {
     if (this.keysValid) return;
-    this.keys.clear();
+    this.clearKeys();
     for (let k = this.nullable ? 1 : 0; k < this.dictionary.length; k++) {
-      const key = dedupeKey(this.dictionary.at(k));
-      if (!this.keys.has(key)) this.keys.set(key, k);
+      const v = this.dictionary.at(k);
+      // `v` is not what key `k` holds: 1234 ticks of a DateTime64(6) read as 1 ms, stored as 1000.
+      if (this.dictionary.isExact?.(k, v) === false) continue;
+      const key = this.keyOf(v);
+      const keys = this.keysOf(v);
+      if (!keys.has(key)) keys.set(key, k);
     }
     this.keysValid = true;
   }
@@ -247,13 +312,40 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   /** Dictionary key for `value`, adding it (in first-appearance order) if new. */
   private keyFor(value: T): number {
     this.ensureKeys();
-    const key = dedupeKey(value);
-    const existing = this.keys.get(key);
+    // The hot path: no test beyond the one of the type.
+    switch (typeof value) {
+      case "string":
+      case "bigint":
+      case "boolean": {
+        const existing = this.keys.get(value);
+        if (existing !== undefined) return existing;
+        return this.addKey(this.keys, value, value);
+      }
+    }
+    const key = this.keyOf(value);
+    const keys = this.keysOf(value);
+    const existing = keys.get(key);
     if (existing !== undefined) return existing;
+    return this.addKey(keys, key, value);
+  }
+
+  private addKey(keys: Map<unknown, number>, key: unknown, value: T): number {
     const k = this.dictionary.length;
     this.dictionary.append(value);
-    this.keys.set(key, k);
+    keys.set(key, k);
+    this.added(k, key);
     return k;
+  }
+
+  /** Notes that the row being appended added key `k`, for `key`. */
+  private added(k: number, key: unknown): void {
+    if (k >= this.addedAt.length) {
+      const next = new Uint32Array(Math.max(k * 2, 16));
+      next.set(this.addedAt);
+      this.addedAt = next;
+    }
+    this.addedAt[k] = this.len;
+    this.addedKeys.push(key);
   }
 
   private push(k: number): void {

@@ -1,4 +1,6 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { createColumn } from "../../src/columns/factory.js";
 import { LowCardinalityColumn } from "../../src/columns/low-cardinality.js";
 import { UInt32Column } from "../../src/columns/numeric.js";
 import { FixedStringColumn, StringColumn } from "../../src/columns/string.js";
@@ -209,7 +211,7 @@ describe("LowCardinalityColumn", () => {
     n.append(1);
     // an unsupported dedupe key must throw without mutating
     const before = n.length;
-    expect(() => n.append({} as never)).toThrow(TypeError);
+    expect(() => n.append({} as never)).toThrow(RangeError);
     expect(n.length).toBe(before);
   });
 
@@ -312,4 +314,82 @@ describe("LowCardinalityColumn.at after the dictionary changes", () => {
     expect(c.at(0)).toEqual(Uint8Array.of(1, 2));
     expect(c.at(0)).not.toBe(c.at(1));
   });
+});
+
+it.each(["LowCardinality(String)", "LowCardinality(SimpleAggregateFunction(any, String))"])(
+  "%s takes U+FFFD for itself, not for bytes it read that are not UTF-8",
+  (type) => {
+    const c = createColumn(type) as LowCardinalityColumn<string>;
+    for (const v of ["x", "\ufffd", "a"]) c.append(v);
+    const w = new ByteWriter();
+    c.writePrefix(w);
+    c.encode(w);
+    const bytes = w.finish().slice();
+    bytes[bytes.indexOf(0x78)] = 0xff;
+    const r = new ByteReader(bytes);
+    c.readPrefix(r);
+    c.decode(r, 3);
+    expect(c.at(0)).toBe("\ufffd");
+    for (const v of ["\ufffd", "a"]) c.append(v);
+    expect([...c.indices]).toEqual([0, 1, 2, 1, 2]);
+  },
+);
+
+/** A LowCardinality column that was read with the dictionary `keys`, one row for each. */
+function readKeys(inner: string, keys: readonly number[][]): LowCardinalityColumn<unknown> {
+  const c = createColumn(`LowCardinality(${inner})`) as LowCardinalityColumn<unknown>;
+  const n = keys.length;
+  const bytes = [...u64(0x600), ...u64(n), ...keys.flat(), ...u64(n), ...keys.keys()];
+  c.decode(new ByteReader(new Uint8Array(bytes)), n);
+  return c;
+}
+
+const i64 = (v: bigint): number[] => [...new Uint8Array(new BigInt64Array([v]).buffer)];
+const i32 = (v: number): number[] => [...new Uint8Array(new Int32Array([v]).buffer)];
+
+it.each<[inner: string, read: number[], value: unknown, stored: number[]]>([
+  ["DateTime64(6)", i64(1234n), new Date(1), i64(1000n)],
+  ["DateTime64(4)", i64(-1n), new Date(-1), i64(-10n)],
+  ["DateTime64(9, 'UTC')", i64(1_000_001n), new Date(1), i64(1_000_000n)],
+  ["SimpleAggregateFunction(max, DateTime64(6))", i64(1234n), new Date(1), i64(1000n)],
+  ["Bool", [2], true, [1]],
+])(
+  "LowCardinality(%s) stores a value whole, not as one it read that looks the same",
+  (inner, read, value, stored) => {
+    const c = readKeys(inner, [read]);
+    expect(c.at(0)).toEqual(value);
+    c.append(value);
+    c.append(value);
+    expect([...c.indices]).toEqual([0, 1, 1]);
+    const w = new ByteWriter();
+    c.dictionary.encode(w);
+    expect([...w.finish()]).toEqual([...read, ...stored]);
+    // An exact one is found.
+    const exact = readKeys(inner, [read, stored]);
+    exact.append(value);
+    expect([...exact.indices]).toEqual([0, 1, 1]);
+  },
+);
+
+it("LowCardinality refuses an invalid Date, also after it read a date that a Date cannot hold", () => {
+  for (const [inner, read] of [
+    ["DateTime64(0)", i64(1n << 62n)],
+    ["Date32", i32(0x7fffffff)],
+  ] as const) {
+    const c = readKeys(inner, [read]);
+    expect(() => c.append(new Date(Number.NaN)), inner).toThrow("invalid Date");
+    expect([c.length, c.dictionary.length]).toEqual([1, 1]);
+  }
+});
+
+it("LowCardinality takes the bytes and the Date of another realm, as its dictionary does", () => {
+  for (const [inner, code, own] of [
+    ["FixedString(2)", "Uint8Array.of(3, 4)", Uint8Array.of(3, 4)],
+    ["DateTime", "new Date(5000)", new Date(5000)],
+  ] as const) {
+    const c = createColumn(`LowCardinality(${inner})`) as LowCardinalityColumn<unknown>;
+    for (const v of [own, runInNewContext(code), own]) c.append(v);
+    expect([...c.indices], inner).toEqual([0, 0, 0]);
+    expect(c.at(1), inner).toEqual(own);
+  }
 });

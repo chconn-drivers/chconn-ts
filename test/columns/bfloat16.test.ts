@@ -21,8 +21,7 @@ describe("BFloat16Column", () => {
     c.append(1.1);
     c.append(-1.1);
     c.append(3.4e38);
-    c.append(1e39);
-    expect(Array.from(c.values)).toEqual([0x3f8c, 0xbf8c, 0x7f7f, 0x7f80]);
+    expect(Array.from(c.values)).toEqual([0x3f8c, 0xbf8c, 0x7f7f]);
     expect(c.at(0)).toBe(1.09375);
   });
 

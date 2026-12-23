@@ -119,8 +119,16 @@ export class ByteReader {
   }
 }
 
+/** The version of a server, as its hello has it. */
+export interface ServerVersion {
+  major: number;
+  minor: number;
+}
+
 export class ByteWriter {
   length = 0;
+  /** The server that a block is written for, if known: a Variant checks its order for it. */
+  server: ServerVersion | undefined;
   private buf: Uint8Array;
   private view: DataView;
 

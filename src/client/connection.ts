@@ -655,13 +655,13 @@ export class TcpConnection implements Connection {
   sendData(columns: Record<string, Column<unknown>>): Promise<void> {
     const compression = this.options.compression;
     if (compression !== "zstd") {
-      return this.send((w) => encodeData(w, this.negotiated, columns, compression));
+      return this.send((w) => encodeData(w, this.negotiated, columns, compression, this.info));
     }
     // ZSTD compresses on zlib's threads while the caller builds the next block.
     if (this.current === "closed") return Promise.reject(new ConnectionClosedError());
     let data: Promise<Uint8Array>;
     try {
-      data = encodeDataAsync(this.negotiated, columns, compression);
+      data = encodeDataAsync(this.negotiated, columns, compression, this.info);
     } catch (e) {
       return Promise.reject(e);
     }

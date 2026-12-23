@@ -1,3 +1,4 @@
+import { atRow } from "./append-error.js";
 import { FixedColumn } from "./numeric.js";
 import { quote } from "./type-parser.js";
 
@@ -51,6 +52,11 @@ export class Date32Column extends FixedColumn<Int32Array, Date> {
     return new Date((this.data[i] as number) * MS_PER_DAY);
   }
 
+  /** @internal A Date does not reach all days of an Int32. */
+  isExact(i: number): boolean {
+    return Math.abs(this.data[i] as number) <= MAX_MS / MS_PER_DAY;
+  }
+
   protected override put(i: number, value: Date): void {
     this.data[i] = dayOf(value, this.type);
   }
@@ -99,11 +105,20 @@ export class DateTime64Column extends FixedColumn<BigInt64Array, Date> {
 
   /** Appends raw ticks without converting through `Date`. */
   appendTicks(ticks: bigint): void {
+    if (typeof ticks !== "bigint")
+      throw atRow(new RangeError(`${String(ticks)} is not a valid ${this.type}`), this.len);
     if (ticks < I64_MIN || ticks > I64_MAX) {
-      throw new RangeError(`${ticks} out of range for ${this.type}`);
+      throw atRow(new RangeError(`${ticks} out of range for ${this.type}`), this.len);
     }
     super.append(EPOCH);
     this.data[this.len - 1] = ticks;
+  }
+
+  /** @internal A Date has milliseconds, and does not reach all ticks. */
+  isExact(i: number): boolean {
+    const t = this.data[i] as bigint;
+    if (!this.down && t % this.scale !== 0n) return false;
+    return Math.abs(Number(this.down ? t * this.scale : t / this.scale)) <= MAX_MS;
   }
 
   protected override get(i: number): Date {

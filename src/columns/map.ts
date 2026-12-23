@@ -1,6 +1,21 @@
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import { Offsets } from "./array.js";
 import type { Column } from "./column.js";
+
+/** Whether `v` is an iterable that can hold [key, value] pairs. */
+function isIterable(v: unknown): v is Iterable<unknown> {
+  return (
+    typeof v !== "string" &&
+    typeof (v as Iterable<unknown> | null)?.[Symbol.iterator] === "function"
+  );
+}
+
+/**
+ * Key types of which two keys of a Map stay two: they store each as given, or are read as objects
+ * (a Date), which a Map keeps apart.
+ */
+const EXACT_KEYS = /^(?:LowCardinality\()?(?:String|FixedString|U?Int\d+|Bool|Date)/;
 
 /** Map(K, V): offsets, then the keys column, then the values column. */
 export class MapColumn<K, V> implements Column<Map<K, V>> {
@@ -8,10 +23,12 @@ export class MapColumn<K, V> implements Column<Map<K, V>> {
   readonly keyColumn: Column<K>;
   readonly valueColumn: Column<V>;
   private readonly offs = new Offsets();
+  private readonly exactKeys: boolean;
 
   constructor(keys: Column<K>, values: Column<V>) {
     this.keyColumn = keys;
     this.valueColumn = values;
+    this.exactKeys = EXACT_KEYS.test(keys.type);
     this.type = `Map(${keys.type}, ${values.type})`;
   }
 
@@ -34,18 +51,38 @@ export class MapColumn<K, V> implements Column<Map<K, V>> {
   }
 
   append(value: Map<K, V>): void {
+    const wrong = () => new RangeError(`${this.type} expects a Map`);
+    if (!isIterable(value)) throw atRow(wrong(), this.length);
+    const isMap = value instanceof Map;
     const before = this.keyColumn.length;
     try {
-      for (const [k, v] of value) {
+      // Each pair is stored before the next is asked for: an iterable may reuse its array.
+      for (const pair of value as Iterable<[K, V]>) {
+        if (!isMap && !(Array.isArray(pair) && pair.length === 2)) throw wrong();
+        const [k, v] = pair;
         this.keyColumn.append(k);
         this.valueColumn.append(v);
       }
+      if (!this.exactKeys || !isMap) this.checkKeys(before);
     } catch (e) {
       this.keyColumn.truncate(before);
       this.valueColumn.truncate(before);
-      throw e;
+      throw atRow(e, this.length);
     }
     this.offs.push(this.keyColumn.length);
+  }
+
+  /** RangeError when two keys from row `from` of the key column on are the same: a Map has one. */
+  private checkKeys(from: number): void {
+    const seen = new Set<K>();
+    for (let i = from; i < this.keyColumn.length; i++) {
+      const k = this.keyColumn.at(i);
+      if (seen.has(k)) {
+        const text = typeof k === "string" ? JSON.stringify(k) : String(k);
+        throw new RangeError(`${this.type} has the key ${text} twice`);
+      }
+      seen.add(k);
+    }
   }
 
   /** @internal An empty map. */

@@ -25,8 +25,8 @@ export class IPv4Column extends FixedColumn<Uint32Array, string> {
   }
 
   protected override put(i: number, value: string): void {
-    const v = parseV4(value);
-    if (v === undefined) throw new RangeError(`invalid IPv4 address: ${value}`);
+    const v = typeof value === "string" ? parseV4(value) : undefined;
+    if (v === undefined) throw new RangeError(`invalid IPv4 address: ${String(value)}`);
     this.data[i] = v;
   }
 }
@@ -109,8 +109,8 @@ export class IPv6Column extends FixedStorage<Uint8Array, string> {
   }
 
   protected override put(i: number, value: string): void {
-    const g = parseV6(value);
-    if (!g) throw new RangeError(`invalid IPv6 address: ${value}`);
+    const g = typeof value === "string" ? parseV6(value) : undefined;
+    if (!g) throw new RangeError(`invalid IPv6 address: ${String(value)}`);
     const o = i * 16;
     for (let k = 0; k < 8; k++) {
       this.data[o + k * 2] = (g[k] as number) >> 8;

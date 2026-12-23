@@ -37,7 +37,11 @@ class Parser {
   private pos = 0;
   private depth = 0;
 
-  constructor(private readonly src: string) {}
+  /** `sent`: `src` was written by a server. */
+  constructor(
+    private readonly src: string,
+    private readonly sent: boolean,
+  ) {}
 
   parseAll(): TypeNode {
     const node = this.type();
@@ -114,8 +118,10 @@ class Parser {
       return { kind: "type", node: this.afterName(name) };
     }
     const first = this.ident();
-    if (first.toUpperCase() === "SKIP") {
+    // A server writes the keyword in capitals, and before 25.8 a typed path `skip` without quotes.
+    if (first === "SKIP" || (!this.sent && first.toUpperCase() === "SKIP")) {
       this.ws();
+      const begin = this.pos;
       const next = this.src[this.pos];
       if (next === "`" || isIdentStart(next)) {
         if (next !== "`") {
@@ -128,7 +134,11 @@ class Parser {
           this.pos = at;
         }
         const p = this.path(next === "`" ? this.quoted("`") : this.ident());
-        return { kind: "skip", regexp: false, value: p };
+        this.ws();
+        if (!this.sent || this.src[this.pos] !== "(") {
+          return { kind: "skip", regexp: false, value: p };
+        }
+        this.pos = begin; // the type of a typed path
       }
     }
     const name = this.path(first);
@@ -220,7 +230,13 @@ export function checkText(s: string, what: string): void {
 
 export function parseType(type: string): TypeNode {
   checkText(type, "type");
-  return new Parser(type).parseAll();
+  return new Parser(type, false).parseAll();
+}
+
+/** @internal `parseType` for a type that a server wrote: see `Parser.arg` for JSON's `skip`. */
+export function parseSentType(type: string): TypeNode {
+  checkText(type, "type");
+  return new Parser(type, true).parseAll();
 }
 
 /** Single-quotes `s` as ClickHouse writes it in type strings (see UNESCAPE). */
@@ -233,39 +249,50 @@ export function quote(s: string): string {
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** A Tuple element name: as is when it is an identifier, otherwise backtick-quoted. */
-export const quoteIdent = (s: string): string => {
-  if (IDENT.test(s)) return s;
+/** The identifiers that a server (26.8; older ones have fewer) writes in back quotes. */
+const QUOTED = /^(?:all|distinct|from|null|select|table|values)$/i;
+
+/**
+ * A Tuple element name: as is when the server writes it so, otherwise backtick-quoted. `bare` are
+ * words (lower case) that an older server has without quotes.
+ */
+export const quoteIdent = (s: string, bare: readonly string[] = []): string => {
+  if (IDENT.test(s) && (!QUOTED.test(s) || bare.includes(s.toLowerCase()))) return s;
   checkText(s, "name");
   return `\`${s.replace(/[\\`]/g, "\\$&")}\``;
 };
 
 /** A JSON typed path: quoted as `quoteIdent` does, and also when it reads as the SKIP keyword. */
-export const quoteJsonPath = (s: string): string =>
-  s.toUpperCase() === "SKIP" ? `\`${s}\`` : quoteIdent(s);
+export const quoteJsonPath = (s: string, bare: readonly string[] = []): string =>
+  s.toUpperCase() === "SKIP" && !bare.includes("skip") ? `\`${s}\`` : quoteIdent(s, bare);
 
-function formatArg(arg: TypeArg, parent: string): string {
+function formatArg(arg: TypeArg, parent: string, bare: readonly string[]): string {
   switch (arg.kind) {
     case "type":
-      return formatType(arg.node);
+      return formatTypeAs(arg.node, bare);
     case "number":
       return String(arg.value);
     case "string":
       return quote(arg.value);
     case "named":
-      return `${parent === "JSON" ? quoteJsonPath(arg.name) : quoteIdent(arg.name)} ${formatType(arg.node)}`;
+      return `${(parent === "JSON" ? quoteJsonPath : quoteIdent)(arg.name, bare)} ${formatTypeAs(arg.node, bare)}`;
     case "enum":
       return `${quote(arg.name)} = ${arg.value}`;
     case "setting":
       return `${arg.name}=${arg.value}`;
     case "skip":
-      return arg.regexp ? `SKIP REGEXP ${quote(arg.value)}` : `SKIP ${quoteIdent(arg.value)}`;
+      return arg.regexp ? `SKIP REGEXP ${quote(arg.value)}` : `SKIP ${quoteIdent(arg.value, bare)}`;
   }
 }
 
 export function formatType(node: TypeNode): string {
+  return formatTypeAs(node, []);
+}
+
+/** @internal `formatType` for a server that writes the words `bare` (see quoteIdent) without quotes. */
+export function formatTypeAs(node: TypeNode, bare: readonly string[]): string {
   if (node.args.length === 0) return node.name === "Tuple" ? "Tuple()" : node.name;
-  return `${node.name}(${node.args.map((a) => formatArg(a, node.name)).join(", ")})`;
+  return `${node.name}(${node.args.map((a) => formatArg(a, node.name, bare)).join(", ")})`;
 }
 
 /** @internal `t` with the values of its Enums by number, as an EnumColumn names itself. */
@@ -281,7 +308,7 @@ export function sortEnums(t: TypeNode): TypeNode {
 /** @internal Whether the server lists the values of an Enum in the type string `type` otherwise. */
 export function hasUnsortedEnum(type: string): boolean {
   if (!type.includes("Enum")) return false;
-  const t = parseType(type);
+  const t = parseSentType(type);
   return formatType(sortEnums(t)) !== formatType(t);
 }
 

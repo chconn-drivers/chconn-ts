@@ -1,5 +1,6 @@
 import { DecodeError, NeedMoreData } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { FixedStorage } from "./numeric.js";
 
@@ -8,6 +9,11 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const fatal = new TextDecoder("utf-8", { fatal: true });
 const MAX_BYTES = 0xffffffff;
+
+/** UTF-8 has no unpaired surrogates: each would be stored as U+FFFD. */
+const unpaired = (s: string): RangeError =>
+  new RangeError(`${JSON.stringify(s)} has an unpaired surrogate`);
+
 /** Rows a non-ASCII column's first rows are averaged over to tell if they are mostly long. */
 const SAMPLE_ROWS = 256;
 /**
@@ -16,11 +22,10 @@ const SAMPLE_ROWS = 256;
  * built that way are V8 cons strings, which cost more than the call once flattened by their use.
  */
 export const SHORT_READ = 12;
-/**
- * Values of at most this many characters are written with a loop when they are ASCII, instead of
- * one encodeInto call each.
- */
+/** Values of at most this many characters are written with a loop, not one encodeInto call each. */
 export const SHORT_WRITE = 16;
+/** The same for values that start with a character that is not ASCII, which mostly have more. */
+export const SHORT_WRITE_NON_ASCII = 48;
 
 /**
  * String column: one contiguous byte buffer plus end offsets. UTF-8 is decoded
@@ -121,7 +126,8 @@ export class StringColumn implements Column<string> {
   }
 
   append(value: string): void {
-    if (typeof value !== "string") throw new RangeError(`${String(value)} is not a valid String`);
+    if (typeof value !== "string")
+      throw atRow(new RangeError(`${String(value)} is not a valid String`), this.len);
     if (this.wire) this.own();
     const start = this.size();
     const n = value.length;
@@ -138,9 +144,54 @@ export class StringColumn implements Column<string> {
         this.finishRow(start + n);
         return;
       }
+      this.finishRow(this.writeShort(value, j, start + j));
+    } else if (n <= SHORT_WRITE_NON_ASCII && value.charCodeAt(0) > 0x7f)
+      this.finishRow(this.writeShort(value, 0, start));
+    else this.finishRow(this.writeLong(value, start));
+  }
+
+  private writeLong(value: string, at: number): number {
+    const { written } = encoder.encodeInto(value, this.data.subarray(at));
+    // As many bytes as characters: ASCII.
+    if (written !== value.length && !value.isWellFormed()) throw atRow(unpaired(value), this.len);
+    return at + written;
+  }
+
+  /**
+   * Writes the characters of `value` from `i` on as UTF-8 at `at`, and returns where they end: for a
+   * short value, faster than encodeInto and a look for unpaired surrogates.
+   */
+  private writeShort(value: string, i: number, at: number): number {
+    const data = this.data;
+    for (; i < value.length; i++) {
+      let c = value.charCodeAt(i);
+      if (c < 0x80) {
+        data[at++] = c;
+        continue;
+      }
+      if (c < 0x800) data[at++] = 0xc0 | (c >> 6);
+      else {
+        if (c >= 0xd800 && c < 0xe000) {
+          const low = value.charCodeAt(++i); // NaN past the end
+          if (c >= 0xdc00 || !(low >= 0xdc00 && low < 0xe000))
+            throw atRow(unpaired(value), this.len);
+          c = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00);
+          data[at++] = 0xf0 | (c >> 18);
+          data[at++] = 0x80 | ((c >> 12) & 0x3f);
+        } else data[at++] = 0xe0 | (c >> 12);
+        data[at++] = 0x80 | ((c >> 6) & 0x3f);
+      }
+      data[at++] = 0x80 | (c & 0x3f);
     }
-    const { written } = encoder.encodeInto(value, this.data.subarray(start));
-    this.finishRow(start + written);
+    return at;
+  }
+
+  /** @internal Bytes that are not valid UTF-8 read as U+FFFD. */
+  isExact(i: number, value: string): boolean {
+    if (!value.includes("\ufffd")) return true;
+    const bytes = this.bytesAt(i);
+    const own = encoder.encode(value);
+    return own.length === bytes.length && own.every((b, j) => b === bytes[j]);
   }
 
   appendBytes(b: Uint8Array): void {
@@ -365,8 +416,8 @@ function isAscii(b: Uint8Array): boolean {
   return true;
 }
 
-/** A Uint8Array of another realm (`node:vm`, an iframe), whose class is not this one's. */
-const isForeignBytes = (v: unknown): boolean =>
+/** @internal A Uint8Array of another realm (`node:vm`, an iframe), whose class is not this one's. */
+export const isForeignBytes = (v: unknown): v is Uint8Array =>
   ArrayBuffer.isView(v) && (v as Uint8Array)[Symbol.toStringTag] === "Uint8Array";
 
 /** FixedString(N): N bytes per row, stored contiguously. */
@@ -391,9 +442,11 @@ export class FixedStringColumn extends FixedStorage<Uint8Array, Uint8Array> {
 
   /** Appends the UTF-8 bytes of `s`, zero-padded to N. Throws if longer than N. */
   appendString(s: string): void {
+    if (!s.isWellFormed()) throw atRow(unpaired(s), this.len);
     const b = encoder.encode(s);
     if (b.length > this.n) {
-      throw new RangeError(`string of ${b.length} bytes does not fit FixedString(${this.n})`);
+      const e = new RangeError(`string of ${b.length} bytes does not fit FixedString(${this.n})`);
+      throw atRow(e, this.len);
     }
     const row = new Uint8Array(this.n);
     row.set(b);
@@ -402,10 +455,11 @@ export class FixedStringColumn extends FixedStorage<Uint8Array, Uint8Array> {
 
   override append(value: Uint8Array): void {
     if (!(value instanceof Uint8Array) && !isForeignBytes(value)) {
-      throw new RangeError(`${this.type} expects a Uint8Array, got ${typeof value}`);
+      const e = new RangeError(`${this.type} expects a Uint8Array, got ${typeof value}`);
+      throw atRow(e, this.len);
     }
     if (value.length !== this.n) {
-      throw new RangeError(`expected ${this.n} bytes, got ${value.length}`);
+      throw atRow(new RangeError(`expected ${this.n} bytes, got ${value.length}`), this.len);
     }
     super.append(value);
   }

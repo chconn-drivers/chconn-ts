@@ -108,9 +108,9 @@ export class QueryResult implements AsyncIterable<Block>, AsyncDisposable {
     }
     res.cols = header.names.map((name, i) => ({
       name,
-      type: (header.columns[i] as Column<unknown>).type,
+      type: header.types[i] as string,
     }));
-    const err = opts.into === undefined ? undefined : res.mismatch(opts.into);
+    const err = opts.into === undefined ? undefined : res.mismatch(opts.into, header.columns);
     if (err !== undefined) {
       await res.cancel();
       throw err;
@@ -118,7 +118,10 @@ export class QueryResult implements AsyncIterable<Block>, AsyncDisposable {
     return res;
   }
 
-  private mismatch(into: readonly Column<unknown>[]): RangeError | undefined {
+  private mismatch(
+    into: readonly Column<unknown>[],
+    header: readonly Column<unknown>[],
+  ): RangeError | undefined {
     if (into.length !== this.cols.length) {
       return new RangeError(
         `query returns ${this.cols.length} columns (${this.cols.map((c) => c.name).join(", ")}), into has ${into.length}`,
@@ -126,9 +129,10 @@ export class QueryResult implements AsyncIterable<Block>, AsyncDisposable {
     }
     for (const [i, c] of this.cols.entries()) {
       const want = (into[i] as Column<unknown>).type;
-      if (c.type !== want) {
+      const { type } = header[i] as Column<unknown>;
+      if (type !== want) {
         return new RangeError(
-          `column ${i} ${JSON.stringify(c.name)} has type ${c.type}, into[${i}] has type ${want}`,
+          `column ${i} ${JSON.stringify(c.name)} has type ${type}, into[${i}] has type ${want}`,
         );
       }
     }

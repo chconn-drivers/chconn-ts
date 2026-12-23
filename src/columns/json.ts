@@ -1,5 +1,6 @@
 import { DecodeError } from "../errors.js";
 import { type ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { DynamicColumn } from "./dynamic.js";
 import { MapColumn } from "./map.js";
@@ -189,6 +190,8 @@ export class JsonColumn implements Column<Record<string, unknown>> {
   /** `skipRegexp` compiled, on the first append that needs it. */
   private skipRe: RegExp[] | undefined;
   private dynamic = new Map<string, DynamicColumn>();
+  /** The dynamic paths that rows of this block added, each with its row. */
+  private addedAt = new Map<string, number>();
   /** The bytes of the dynamic paths that are not valid UTF-8, as the server sent them. */
   private pathBytes = new Map<string, Uint8Array>();
   private shared = new MapColumn(new StringColumn(), new StringColumn());
@@ -271,24 +274,39 @@ export class JsonColumn implements Column<Record<string, unknown>> {
   }
 
   append(value: Record<string, unknown>): void {
+    const row = this.length;
+    try {
+      this.add(value);
+    } catch (e) {
+      throw atRow(e, row);
+    }
+  }
+
+  private add(value: Record<string, unknown>): void {
     if (!isPlainObject(value)) throw new RangeError("JSON expects a plain object");
     const typedValues = new Map<number, unknown>();
     const dynamicValues = new Map<string, VariantValue>();
     // The server also asks whether the whole object, the path "", is skipped.
     if (this.skipRegexp.length === 0 || !this.skipped(""))
       this.flatten(value, undefined, typedValues, dynamicValues);
-    // A block's paths start over: a reset column keeps the last block's for decoding only.
-    if (this.rows === 0) {
-      this.dynamic.clear();
-      this.pathBytes.clear();
-    }
     const rows = this.rows;
-    const added: string[] = [];
+    const { dynamic, pathBytes } = this;
+    // A block's paths start over: a reset column keeps the last block's for decoding only.
+    if (rows === 0) {
+      this.dynamic = new Map();
+      this.pathBytes = new Map();
+      this.addedAt.clear();
+    }
     let shared: [path: string, value: Uint8Array][] | undefined;
     try {
       this.typed.forEach((c, k) => {
-        if (typedValues.has(k)) c.append(typedValues.get(k));
-        else if (c instanceof NullableColumn) c.append(null);
+        if (typedValues.has(k)) {
+          try {
+            c.append(typedValues.get(k));
+          } catch (e) {
+            throw atRow(e, rows, undefined, this.typedPaths[k]);
+          }
+        } else if (c instanceof NullableColumn) c.append(null);
         else c.appendDefault();
       });
       for (const [path, v] of dynamicValues) {
@@ -297,17 +315,25 @@ export class JsonColumn implements Column<Record<string, unknown>> {
           // The rows the column has may hold the path in their shared data.
           if (this.dynamic.size >= this.maxDynamicPaths || this.shared.keyColumn.length > 0) {
             shared ??= [];
-            shared.push([path, encodeSharedValue(v)]);
+            try {
+              shared.push([path, encodeSharedValue(v)]);
+            } catch (e) {
+              throw atRow(e, rows, undefined, path);
+            }
             continue;
           }
           const d = new DynamicColumn();
           for (let i = 0; i < rows; i++) d.appendDefault();
           this.dynamic.set(path, d);
-          added.push(path);
+          this.addedAt.set(path, rows);
         } else if (this.pathBytes.has(path)) {
           throw new RangeError(`JSON path ${path} is one of this block's that is not valid UTF-8`);
         }
-        this.dynamic.get(path)?.append(v);
+        try {
+          this.dynamic.get(path)?.append(v);
+        } catch (e) {
+          throw atRow(e, rows, undefined, path);
+        }
       }
       for (const [path, d] of this.dynamic) if (!dynamicValues.has(path)) d.appendDefault();
       if (shared !== undefined) {
@@ -321,8 +347,11 @@ export class JsonColumn implements Column<Record<string, unknown>> {
       this.shared.appendDefault(); // ends the row
       this.rows++;
     } catch (e) {
-      for (const p of added) this.dynamic.delete(p);
-      this.truncate(rows); // also drops the variants this row added to a Dynamic
+      this.truncate(rows);
+      if (rows === 0) {
+        this.dynamic = dynamic;
+        this.pathBytes = pathBytes;
+      }
       throw e;
     }
   }
@@ -350,7 +379,11 @@ export class JsonColumn implements Column<Record<string, unknown>> {
         if (this.typedPaths.some((p) => p.startsWith(`${path}.`))) {
           throw new RangeError(`JSON path ${path} is a value where a typed path continues`);
         }
-        dynamicValues.set(path, inferJsonValue(v));
+        try {
+          dynamicValues.set(path, inferJsonValue(v));
+        } catch (e) {
+          throw atRow(e, this.rows, undefined, path);
+        }
       }
     }
   }
@@ -375,10 +408,15 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     this.append({});
   }
 
-  /** @internal Dynamic paths stay, NULL in every remaining row. */
+  /** @internal Also drops the dynamic paths and types that the dropped rows added. */
   truncate(length: number): void {
     if (length < 0 || length > this.rows) {
       throw new RangeError(`cannot truncate to ${length}: length is ${this.rows}`);
+    }
+    for (const [p, row] of this.addedAt) {
+      if (row < length) continue;
+      this.dynamic.delete(p);
+      this.addedAt.delete(p);
     }
     for (const c of this.typed) if (c.length > length) c.truncate(length);
     for (const c of this.dynamic.values()) if (c.length > length) c.truncate(length);
@@ -391,6 +429,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     for (const c of this.typed) c.reset();
     for (const c of this.dynamic.values()) c.reset();
     this.shared.reset();
+    this.addedAt.clear();
     this.rows = 0;
   }
 
@@ -435,6 +474,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
       this.shared.readPrefix(r);
       this.dynamic = dynamic;
       this.pathBytes = pathBytes;
+      this.addedAt.clear();
     } catch (e) {
       r.offset = begin;
       throw e;

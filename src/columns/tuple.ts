@@ -1,4 +1,5 @@
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { quoteIdent } from "./type-parser.js";
 
@@ -59,6 +60,15 @@ export class TupleColumn implements Column<Row> {
   }
 
   append(value: Row): void {
+    const row = this.length;
+    try {
+      this.add(value);
+    } catch (e) {
+      throw atRow(e, row);
+    }
+  }
+
+  private add(value: Row): void {
     const names = this.names;
     const n = this.elements.length;
     let parts: unknown[];
@@ -87,8 +97,8 @@ export class TupleColumn implements Column<Row> {
   }
 
   /** @internal Element defaults. */
-  appendDefault(): void {
-    for (const e of this.elements) e.appendDefault();
+  appendDefault(masked?: boolean): void {
+    for (const e of this.elements) e.appendDefault(masked);
     this.rows++;
   }
 

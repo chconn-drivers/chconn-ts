@@ -4,6 +4,7 @@ import {
   FixedStringColumn,
   SHORT_READ,
   SHORT_WRITE,
+  SHORT_WRITE_NON_ASCII,
   StringColumn,
 } from "../../src/columns/string.js";
 import { DecodeError, NeedMoreData } from "../../src/errors.js";
@@ -211,7 +212,7 @@ describe("StringColumn decode atomicity and growth", () => {
     const sets = [
       Array.from({ length: 50 }, (_, i) => String(i)),
       Array.from({ length: 50 }, (_, i) =>
-        i % 10 === 3 ? `${i}é` : `${i}😀`.slice(0, 2 + (i % 3)),
+        i % 10 === 3 ? `${i}é` : `${i}😀`.slice(0, i % 3 === 0 ? 1 : undefined),
       ),
       ["a", "x".repeat(31), "é".repeat(13), "", "\uFEFFb", "z"],
     ];
@@ -327,11 +328,10 @@ describe("StringColumn.append encodes as TextEncoder does", () => {
     ["non-ASCII last one character over the threshold", `${ascii(SHORT_WRITE)}é`],
     ["3-byte character", "€"],
     ["surrogate pair", "😀"],
-    ["lone high surrogate", "\uD83D"],
-    ["lone low surrogate", "\uDE00"],
-    ["lone high surrogate after ASCII", "ab\uD83D"],
-    ["lone low surrogate before ASCII", "\uDE00ab"],
-    ["reversed surrogate pair", "\uDE00\uD83D"],
+    ["the longest one written with the loop", "東".repeat(SHORT_WRITE_NON_ASCII)],
+    ["one character more", `${"東".repeat(SHORT_WRITE_NON_ASCII - 1)}😀`],
+    ["surrogate pairs of every size", "\u{10000}\u{10ffff}\u{3ffff}"],
+    ["last 1, 2 and 3-byte characters", "\x7f\u07ff\uffff\u0800\ud7ff\ue000"],
     ["byte order mark", "﻿a"],
   ];
 

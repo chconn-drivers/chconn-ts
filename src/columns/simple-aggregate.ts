@@ -27,8 +27,13 @@ export class SimpleAggregateFunctionColumn<T> implements Column<T> {
   }
 
   /** @internal */
-  appendDefault(): void {
-    this.inner.appendDefault();
+  appendDefault(masked?: boolean): void {
+    this.inner.appendDefault(masked);
+  }
+
+  /** @internal */
+  isExact(i: number, value: T): boolean {
+    return this.inner.isExact?.(i, value) ?? true;
   }
 
   /** @internal */

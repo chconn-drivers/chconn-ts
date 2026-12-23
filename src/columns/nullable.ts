@@ -40,7 +40,7 @@ export class NullableColumn<T> implements Column<T | null> {
 
   /** @internal The default of Nullable is NULL. */
   appendDefault(): void {
-    this.inner.appendDefault();
+    this.inner.appendDefault(true);
     this.push(1);
   }
 

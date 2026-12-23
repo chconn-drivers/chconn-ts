@@ -568,7 +568,7 @@ export class HttpConnection implements Connection {
       // ZSTD compresses on zlib's threads while the caller builds the next block.
       let data: Promise<Uint8Array>;
       try {
-        data = encodeNativeBlockAsync(columns, compression);
+        data = encodeNativeBlockAsync(columns, compression, this.info);
       } catch (e) {
         return Promise.reject(e);
       }
@@ -580,7 +580,7 @@ export class HttpConnection implements Connection {
     }
     const w = new ByteWriter();
     try {
-      encodeNativeBlock(w, columns, compression);
+      encodeNativeBlock(w, columns, compression, this.info);
     } catch (e) {
       return Promise.reject(e);
     }
@@ -974,8 +974,8 @@ class NativeBody {
       this.started = true;
       this.first = await this.pull(undefined);
       if (this.first === undefined) return this.end();
-      const { names, columns } = this.first.block;
-      return { kind: "data", block: Block.create(0, names, columns) };
+      const { names, columns, types } = this.first.block;
+      return { kind: "data", block: Block.create(0, names, columns, types) };
     }
     const first = this.first;
     if (first !== undefined) {

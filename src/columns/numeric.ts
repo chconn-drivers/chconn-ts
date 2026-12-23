@@ -1,4 +1,5 @@
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 
 if (new Uint8Array(new Uint16Array([1]).buffer)[0] !== 1) {
@@ -60,11 +61,15 @@ export class FixedStorage<A extends TypedArray, T = number> implements Column<T>
     if (!this.owned || (this.len + 1) * this.stride > this.data.length) {
       this.grow(this.len + 1);
     }
-    this.put(this.len, value);
+    try {
+      this.put(this.len, value);
+    } catch (e) {
+      throw atRow(e, this.len);
+    }
     this.len++;
   }
 
-  /** @internal Zero bytes; not necessarily a valid value (e.g. Enum), Nullable masks it. */
+  /** @internal Zero bytes. */
   appendDefault(): void {
     if (!this.owned || (this.len + 1) * this.stride > this.data.length) {
       this.grow(this.len + 1);
@@ -214,9 +219,20 @@ class FloatColumn<A extends Float32Array | Float64Array> extends FixedColumn<A> 
   }
 }
 
+/** From this number on, rounding to a Float32 gives Infinity. */
+const FLOAT32_OVERFLOW = 2 ** 128 - 2 ** 103;
+
 export class Float32Column extends FloatColumn<Float32Array> {
   constructor() {
     super(Float32Array, "Float32");
+  }
+
+  protected override store(value: number): number {
+    // The usual number first.
+    if (typeof value === "number" && value < FLOAT32_OVERFLOW && value > -FLOAT32_OVERFLOW)
+      return value;
+    if (Number.isFinite(value)) throw new RangeError(`${value} is out of range for Float32`);
+    return super.store(value);
   }
 }
 
@@ -260,6 +276,11 @@ export class UInt64Column extends BigIntColumn<BigUint64Array> {
 export class BoolColumn extends FixedColumn<Uint8Array, boolean> {
   constructor() {
     super(Uint8Array, "Bool");
+  }
+
+  /** @internal Any byte but 0 reads as true. */
+  isExact(i: number): boolean {
+    return (this.data[i] as number) <= 1;
   }
 
   protected override get(i: number): boolean {

@@ -507,6 +507,45 @@ describe("Variant, Dynamic and JSON", () => {
     );
   });
 
+  it("print JSON keys that are not UTF-8 and read as the same text apart", () => {
+    // As ClickHouse 26.8 prints them, but for the bytes, which are U+FFFD in a string.
+    const inShared = (paths: number[][]): number[] => [
+      ...[0x30, 0, 0, 0x20, 0, 0, 0, paths.length], // JSON(max_dynamic_paths=0)
+      ...paths.flatMap((p, i) => [p.length, ...p, 0x01, i]), // UInt8
+    ];
+    const cases: [paths: number[][], want: string][] = [
+      [[[0xfe], [0xff]], '{"\uFFFD":0,"\uFFFD":1}'],
+      [
+        [
+          [0xfe, 0x2e, 0x61],
+          [0xfe, 0x2e, 0x63],
+          [0xff, 0x2e, 0x62],
+        ],
+        '{"\uFFFD":{"a":0,"c":1},"\uFFFD":{"b":2}}',
+      ],
+      [[[0x61, 0x2e, 0x62], [0x61, 0x2e, 0x63], [0xff]], '{"a":{"b":0,"c":1},"\uFFFD":2}'],
+    ];
+    for (const [paths, want] of cases) {
+      const value = inShared(paths);
+      const list = [0x1e, ...value.slice(0, 7), 2, ...value.slice(7), ...value.slice(7)];
+      for (const v of [true, false]) {
+        expect(compile(sharedDynamic(value), DEFAULTS, v).compact(0)).toBe(want);
+        expect(compile(sharedDynamic(list), DEFAULTS, v).compact(0)).toBe(`[${want},${want}]`);
+      }
+      // The same paths in a JSON column's own shared data.
+      const j = createColumn("JSON(max_dynamic_paths=0)");
+      const u64 = [paths.length, 0, 0, 0, 0, 0, 0, 0];
+      const keys = paths.flatMap((p) => [p.length, ...p]);
+      const values = paths.flatMap((_, i) => [2, 0x01, i]);
+      const r = new ByteReader(
+        new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...u64, ...keys, ...values]),
+      );
+      j.readPrefix(r);
+      j.decode(r, 1);
+      expect(compile(j, DEFAULTS, false).compact(0)).toBe(want);
+    }
+  });
+
   it("print a JSON path's %2E as a dot with json_type_escape_dots_in_keys", () => {
     const j = new JsonColumn();
     j.append({ "a%2Eb": 1, x: { "y%2Ez": 2 }, "c%2e": 3 });
@@ -549,6 +588,12 @@ describe("dates far from now", () => {
     ["America/New_York", -62167132800n, "0000-01-01 19:03:58"],
     ["Asia/Tokyo", 253402300799n, "9999-12-31 23:59:59"],
     ["Asia/Tokyo", 10413792000n, "2300-01-01 09:00:00"],
+    ["Fixed/UTC+05:30:00", 0n, "1970-01-01 05:30:00"],
+    ["Fixed/UTC-05:30:15", 0n, "1969-12-31 18:29:45"],
+    ["Fixed/UTC+24:00:00", 0n, "1970-01-02 00:00:00"],
+    ["Fixed/UTC+05:30:00", -59011459200n, "0100-01-01 05:30:00"],
+    // An offset with seconds: +5:21:10, until 1906.
+    ["Asia/Kolkata", -2208988800n, "1900-01-01 05:21:10"],
   ])("DateTime64 in %s of %i s is %s", (tz, sec, text) => {
     const c = createColumn(`DateTime64(3, '${tz}')`) as DateTime64Column;
     c.appendTicks(sec * 1000n + 250n);

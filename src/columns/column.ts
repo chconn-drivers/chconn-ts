@@ -6,8 +6,13 @@ export interface Column<T> {
   readonly length: number;
   at(i: number): T;
   append(value: T): void;
-  /** @internal Appends the type's default value (what a masked Nullable row stores). */
-  appendDefault(): void;
+  /** @internal Appends the type's default value; `masked` when it is under a NULL. */
+  appendDefault(masked?: boolean): void;
+  /**
+   * @internal Whether `append(value)`, `value` being `at(i)`, stores what row `i` holds. Only types
+   * with rows that read as a less exact value have it; it is true for the others.
+   */
+  isExact?(i: number, value: T): boolean;
   /** @internal Shrinks to `length` rows, keeping capacity. RangeError if `length` > current length. */
   truncate(length: number): void;
   /** Sets length to 0 and keeps capacity. */

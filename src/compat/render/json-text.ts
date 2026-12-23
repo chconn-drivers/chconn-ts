@@ -444,13 +444,16 @@ function ymd(day: number): string {
 
 /** Wall-clock time in a timezone, from Intl (ICU tzdata), with a per-day offset cache. */
 class Zone {
+  /** The offset in seconds of a zone that has one, which Intl does not know by the server's name. */
+  private readonly fixed: number | undefined;
   private readonly fmt: Intl.DateTimeFormat | undefined;
   /** Day number → that day's offset, or undefined when it changes during the day. */
   private readonly days = new Map<number, number | undefined>();
 
   constructor(name: string) {
+    this.fixed = name === "UTC" ? 0 : fixedOffset(name);
     this.fmt =
-      name === "UTC"
+      this.fixed !== undefined
         ? undefined
         : new Intl.DateTimeFormat("en-US", {
             timeZone: name,
@@ -466,7 +469,7 @@ class Zone {
 
   /** Offset from UTC in seconds at Unix time `sec`. */
   private offsetAt(sec: number): number {
-    if (this.fmt === undefined) return 0;
+    if (this.fmt === undefined) return this.fixed ?? 0;
     const p: Record<string, string> = {};
     for (const part of this.fmt.formatToParts(sec * 1000)) p[part.type] = part.value;
     const local = Date.UTC(
@@ -508,6 +511,14 @@ class Zone {
     const s = local - day * 86400;
     return `${this.dayText}${pad2(Math.floor(s / 3600))}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}`;
   }
+}
+
+/** The offset in seconds of `Fixed/UTC+hh:mm:ss`, the server's zones of one offset. */
+function fixedOffset(name: string): number | undefined {
+  const m = /^Fixed\/UTC([+-])(\d\d):(\d\d):(\d\d)$/.exec(name);
+  if (m === null) return undefined;
+  const offset = Number(m[2]) * 3600 + Number(m[3]) * 60 + Number(m[4]);
+  return m[1] === "-" ? -offset : offset;
 }
 
 const zones = new Map<string, Zone>();
@@ -844,8 +855,11 @@ function shared(c: SharedVariantColumn, d: JsonOutputDefaults, v: boolean): Rend
 
 const encoder = new TextEncoder();
 
-/** One JSON row as a tree: each key a leaf (renderer, row) or an object, in print order. */
-type JsonTree = [key: string, node: JsonTree | [Renderer, number]][];
+/**
+ * One JSON row as a tree: each key, with its bytes, a leaf (renderer, row) or an object, in print
+ * order.
+ */
+type JsonTree = [key: string, node: JsonTree | [Renderer, number], bytes: Uint8Array][];
 
 /**
  * JSON prints every path of a row (typed paths always, NULL as null; dynamic paths and shared data
@@ -868,12 +882,12 @@ function json(c: JsonColumn, d: JsonOutputDefaults, v: boolean): Renderer {
     return d.escapeDotsInKeys ? k.replaceAll("%2E", ".") : k;
   };
   /** A path's keys: its bytes split at each dot (a byte no multi-byte character holds). */
-  const segments = (b: Uint8Array): string[] => {
-    const out: string[] = [];
+  const segments = (b: Uint8Array): Uint8Array[] => {
+    const out: Uint8Array[] = [];
     let from = 0;
     for (let i = 0; i <= b.length; i++) {
       if (i === b.length || b[i] === 0x2e) {
-        out.push(keyText(b.subarray(from, i)));
+        out.push(b.subarray(from, i));
         from = i + 1;
       }
     }
@@ -897,15 +911,18 @@ function json(c: JsonColumn, d: JsonOutputDefaults, v: boolean): Renderer {
       let cur = root;
       for (let i = 0; i < parts.length - 1; i++) {
         const last = cur[cur.length - 1];
-        if (last !== undefined && last[0] === parts[i] && !isLeaf(last[1])) {
+        const part = parts[i] as Uint8Array;
+        // Keys that are not UTF-8 can have the same text.
+        if (last !== undefined && byBytes(last[2], part) === 0 && !isLeaf(last[1])) {
           cur = last[1] as JsonTree;
         } else {
           const next: JsonTree = [];
-          cur.push([parts[i] as string, next]);
+          cur.push([keyText(part), next, part]);
           cur = next;
         }
       }
-      cur.push([parts[parts.length - 1] as string, [r, at]]);
+      const key = parts[parts.length - 1] as Uint8Array;
+      cur.push([keyText(key), [r, at], key]);
     }
     return root;
   };

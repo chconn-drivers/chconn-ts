@@ -76,10 +76,59 @@ describe("type parser: Variant, Dynamic and JSON arguments", () => {
     expect(parseType(t).args[0]?.kind).toBe("named");
   });
 
+  it.each(["all", "Distinct", "from", "NULL", "select", "table", "Values"])(
+    "quotes the name %s, as the server does",
+    (n) => {
+      const types = [`Tuple(${n} UInt8)`, `Nested(${n} UInt8)`, `JSON(${n} UInt8, SKIP ${n})`];
+      for (const t of types) {
+        const quoted = t.replaceAll(n, `\`${n}\``);
+        expect(createColumn(t).type).toBe(quoted);
+        expect(formatType(parseType(t))).toBe(quoted);
+      }
+      expect(createColumn(`Tuple(x${n} UInt8)`).type).toBe(`Tuple(x${n} UInt8)`);
+    },
+  );
+
   it("reads SKIP and REGEXP in any case, as the server does", () => {
     expect(formatType(parseType("JSON(skip a.b, Skip regexp 'x')"))).toBe(
       "JSON(SKIP `a.b`, SKIP REGEXP 'x')",
     );
+  });
+
+  it.each([
+    ["JSON(skip UInt8)", "JSON(`skip` UInt8)"],
+    [
+      "JSON(a Int8, skip Array(UInt8), SKIP skip, SKIP REGEXP 'x')",
+      "JSON(a Int8, `skip` Array(UInt8), SKIP skip, SKIP REGEXP 'x')",
+    ],
+    ["JSON(SKIP Array(UInt8))", "JSON(`SKIP` Array(UInt8))"],
+    ["JSON(skip Enum8('a' = 1))", "JSON(`skip` Enum8('a' = 1))"],
+    ["JSON(SKIP `a.b`, SKIP c)", "JSON(SKIP `a.b`, SKIP c)"],
+  ])("reads a typed path skip that a server wrote without quotes: %s", (sent, type) => {
+    // One row: each typed path's default, then no dynamic path.
+    const c = createColumn(type);
+    c.append({});
+    const w = new ByteWriter();
+    encodeBlock(w, { c });
+    const bytes = w.finish().slice();
+    const head = [1, 1, ...str("c")];
+    const data = bytes.subarray(head.length + str(type).length);
+    const old = (): ByteReader => new ByteReader(new Uint8Array([...head, ...str(sent), ...data]));
+    const read = decodeBlock(old()).columns[0] as Column<unknown>;
+    expect(read.type).toBe(type);
+    expect(decodeBlock(old(), [createColumn(type)]).columns[0]?.type).toBe(type);
+    const again = new ByteWriter();
+    encodeBlock(again, { c: read });
+    expect(again.finish()).toEqual(bytes);
+    // In a Dynamic's list too.
+    const d = new DynamicColumn();
+    d.readPrefix(
+      new ByteReader(new Uint8Array([...u64(1), 1, 1, ...str(sent), ...u64(0), ...data])),
+    );
+    expect(d.variant.variants[0]?.type).toBe(type);
+    // By hand it is the keyword.
+    expect(createColumn("JSON(skip UInt8)").type).toBe("JSON(SKIP UInt8)");
+    expect(d.variant.indexOf("JSON(skip UInt8)")).toBe(-1);
   });
 
   it("keeps SKIP a plain name outside JSON", () => {
@@ -1375,25 +1424,110 @@ describe("Variant, Dynamic and JSON edge cases", () => {
     it("names a server sorts by its quotes", () => {
       const [t, a] = ["Tuple(`table` UInt8)", "Tuple(a UInt8)"];
       const rows = [
-        { type: "Tuple(table UInt8)", value: { table: 7 } },
+        { type: t, value: { table: 7 } },
         { type: a, value: { a: 8 } },
       ];
       const c = read(block(`Array(Variant(${t}, ${a}))`, [...u64(0), ...u64(2), 0, 1, 7, 8], 1));
       expect(c.at(0)).toEqual(rows);
-      expect(c.type).toBe(`Array(Variant(Tuple(table UInt8), ${a}))`);
-      // A Dynamic that has the type takes its values, and does not add it again.
-      const type = str(`Array(Variant(${t}, ${a}))`);
-      const list = [...u64(1), 1, 1, ...type, ...u64(0), ...u64(0)];
-      const d = read(block("Dynamic", [...list, 0, ...u64(2), 0, 1, 7, 8], 1)) as DynamicColumn;
-      d.append(d.at(0));
-      expect(d.variant.variants.map((v) => v.type)).toEqual([c.type, "SharedVariant"]);
-      expect(all(d)).toEqual([d.at(0), d.at(0)]);
-      expect(d.valueAt(1)).toEqual(rows);
-      expect(all(again(d))).toEqual(all(d));
+      expect(c.type).toBe(`Array(Variant(${t}, ${a}))`);
       expect(again(c).at(0)).toEqual(rows);
       const prefix = [...u64(1), 2, 2, ...str(t), ...str(a), ...u64(0)];
-      expect(all(read(block("Dynamic", [...prefix, 1, 2, 7, 8], 2)))).toEqual(rows);
+      const d = read(block("Dynamic", [...prefix, 1, 2, 7, 8], 2));
+      expect(all(d)).toEqual(rows);
+      expect(all(again(d))).toEqual(rows);
     });
+
+    // Servers before 26.8 write `from` without quotes.
+    it("names that servers quote differently", () => {
+      const types = ["Tuple(a UInt8)", "Tuple(from UInt8)"];
+      const rows = [
+        { type: "Tuple(a UInt8)", value: { a: 7 } },
+        { type: "Tuple(`from` UInt8)", value: { from: 8 } },
+      ];
+      const b = decodeBlock(block(`Variant(${types.join(", ")})`, [...u64(0), 0, 1, 7, 8], 2));
+      const c = b.columns[0] as Column<unknown>;
+      expect(b.types).toEqual(["Variant(Tuple(a UInt8), Tuple(from UInt8))"]);
+      expect(all(c)).toEqual(rows);
+      expect(all(again(c))).toEqual(rows);
+      const prefix = [...u64(1), 2, 2, ...types.flatMap(str), ...u64(0)];
+      const d = read(block("Dynamic", [...prefix, 1, 2, 7, 8], 2));
+      expect(all(d)).toEqual(rows);
+      expect(all(again(d))).toEqual(rows);
+      // A Dynamic that has the type takes its values, and does not add it again.
+      const type = str(`Array(Variant(${types.join(", ")}))`);
+      const list = [...u64(1), 1, 1, ...type, ...u64(0), ...u64(0)];
+      const e = read(block("Dynamic", [...list, 0, ...u64(2), 0, 1, 7, 8], 1)) as DynamicColumn;
+      e.append(e.at(0));
+      expect(e.variant.variants.map((v) => v.type)).toEqual([`Array(${c.type})`, "SharedVariant"]);
+      expect(all(e)).toEqual([e.at(0), e.at(0)]);
+      expect(e.valueAt(1)).toEqual(rows);
+      expect(all(again(e))).toEqual(all(e));
+      // Written to a server that has the other order, they would be swapped.
+      const write = (c: Column<unknown>, major: number, minor: number) => () =>
+        encodeBlock(new ByteWriter(), { c }, { server: { major, minor } });
+      for (const v of [c, d]) {
+        for (const [major, minor] of [
+          [24, 3],
+          [24, 8],
+          [25, 8],
+          [26, 3],
+        ] as const)
+          write(v, major, minor)();
+        // One between two known versions can have either.
+        for (const [major, minor] of [
+          [26, 5],
+          [26, 8],
+          [27, 1],
+        ] as const) {
+          expect(write(v, major, minor)).toThrow(
+            `column "c": server ${major}.${minor} orders these types differently: `,
+          );
+        }
+      }
+      // Also by the name its server gave it, and by the one that createColumn does.
+      const sent = `Array(Variant(${types.join(", ")}))`;
+      for (const name of [sent, createColumn(sent).type]) e.append({ type: name, value: rows });
+      expect(e.variant.variants.length).toBe(2);
+      expect(all(e)).toEqual(Array.from({ length: 4 }, () => e.at(0)));
+      // Of a type given by hand, the order is that of 26.8.
+      expect(createColumn(b.types[0] as string).type).toBe(
+        "Variant(Tuple(`from` UInt8), Tuple(a UInt8))",
+      );
+    });
+  });
+
+  it("puts Dynamic values of types that server versions order differently in the shared variant", () => {
+    const d = new DynamicColumn();
+    const [from, a] = ["Tuple(from UInt8)", "Tuple(a UInt8)"];
+    const values = [1, 2, 3, 4].map((n) =>
+      n % 2 ? { type: from, value: { from: n } } : { type: a, value: { a: n } },
+    );
+    for (const v of values) d.append(v);
+    expect(d.variant.variants.map((c) => [c.type, c.length])).toEqual([
+      ["SharedVariant", 2],
+      [a, 2],
+    ]);
+    const quoted = values.map((v) => ({ ...v, type: v.type.replace("from", "`from`") }));
+    expect(all(d)).toEqual(quoted);
+    expect(all(roundTrip(d).out)).toEqual(quoted);
+    // A refused value leaves nothing behind.
+    expect(() => d.append({ type: from, value: { from: 256 } })).toThrow(/row 4/);
+    d.append({ type: from, value: { from: 5 } });
+    d.truncate(3);
+    d.append({ type: from, value: { from: 6 } });
+    expect(d.valueAt(3)).toEqual({ from: 6 });
+    d.reset();
+    d.append({ type: "JSON(`skip` UInt8)", value: { skip: 1 } });
+    d.append({ type: "Enum8('from' = 1)", value: "from" });
+    expect(d.variant.variants.map((c) => c.length)).toEqual([1, 1]);
+    // The server would number the types of this Variant in its own order.
+    const type = `Array(Variant(${a}, ${from}))`;
+    expect(() => d.append({ type, value: [{ type: a, value: { a: 1 } }] })).toThrow(
+      /server versions order the types of Variant.*row 2/,
+    );
+    expect(d.length).toBe(2);
+    d.append({ type: `Array(Variant(String, ${from}))`, value: [{ type: "String", value: "x" }] });
+    expect(all(roundTrip(d).out)).toEqual(all(d));
   });
 
   it("matches a variant by any alias of its type", () => {
@@ -1476,4 +1610,20 @@ describe("Variant, Dynamic and JSON edge cases", () => {
       Array.from({ length: 255 }, (_, i) => `FixedString(${i + 1})`),
     );
   });
+});
+
+it("a Dynamic refuses the types that it cannot have, whatever the names in them", () => {
+  for (const name of ["a", "from"]) {
+    const t = `Tuple(${name} UInt8)`;
+    const v = { [name]: 1 };
+    for (const [type, value, why] of [
+      [`Nullable(${t})`, v, "Nullable types are not allowed"],
+      [`Nullable(${t})`, null, "Nullable types are not allowed"],
+      [`Variant(${t})`, { type: t, value: v }, "nested Variant types are not allowed"],
+    ] as const) {
+      const c = new DynamicColumn();
+      for (let i = 0; i < 2; i++) expect(() => c.append({ type, value }), type).toThrow(why);
+      expect(c.length).toBe(0);
+    }
+  }
 });

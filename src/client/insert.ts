@@ -1,3 +1,4 @@
+import { atRow } from "../columns/append-error.js";
 import type { Column } from "../columns/column.js";
 import { ProtocolError, StatementClosedError } from "../errors.js";
 import type { ServerMessage } from "../protocol/server-packets.js";
@@ -52,6 +53,8 @@ export class InsertStream implements AsyncDisposable {
   private buffer: readonly Column<unknown>[] = [];
   /** The names `buffer`'s columns are sent under. */
   private names: readonly string[] = [];
+  /** Rows of `append` in the blocks already sent, less those `into` had before the first. */
+  private sentRows = 0;
   /** No insert header (HTTP): `write` sends the columns as given; the server checks them. */
   private headerless = false;
   private readonly blockRows: number;
@@ -122,6 +125,7 @@ export class InsertStream implements AsyncDisposable {
     }
     s.buffer = opts.into ?? header.block.columns;
     s.names = s.cols.map((c) => c.name);
+    s.sentRows = -(s.buffer[0]?.length ?? 0);
     return s;
   }
 
@@ -141,6 +145,7 @@ export class InsertStream implements AsyncDisposable {
     s.headerless = true;
     s.buffer = into;
     s.names = names;
+    s.sentRows = -(into[0]?.length ?? 0);
     return s;
   }
 
@@ -207,7 +212,8 @@ export class InsertStream implements AsyncDisposable {
 
   /**
    * Buffers one row, one value per header column. A wrong number of values, or a value a column
-   * rejects, throws RangeError and leaves the buffered rows unchanged. Once `blockRows` rows are
+   * rejects, throws RangeError and leaves the buffered rows unchanged; the error names the column
+   * and the row, the number of rows that `append` took before it. Once `blockRows` rows are
    * buffered they are sent (see the class notes).
    *
    * Returns false once a block has been queued since the last `flush()` (or `write`), like
@@ -228,7 +234,7 @@ export class InsertStream implements AsyncDisposable {
         c.append(values[i]);
       } catch (e) {
         for (const d of buf.slice(0, i + 1)) if (d.length > rows) d.truncate(rows);
-        throw e;
+        throw atRow(e, this.sentRows + rows, this.names[i]);
       }
     }
     if (rows + 1 >= this.blockRows) this.sendBuffered();
@@ -311,7 +317,9 @@ export class InsertStream implements AsyncDisposable {
 
   private sendBuffered(): void {
     const buf = this.buffer;
-    if ((buf[0]?.length ?? 0) === 0) return;
+    const rows = buf[0]?.length ?? 0;
+    if (rows === 0) return;
+    this.sentRows += rows;
     this.queue(Object.fromEntries(buf.map((c, i) => [this.names[i] ?? "", c])));
     for (const c of buf) c.reset();
   }
