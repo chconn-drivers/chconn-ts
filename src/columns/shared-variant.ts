@@ -835,15 +835,16 @@ export function sharedValueColumn(b: Uint8Array): Column<unknown> | null {
  */
 export function encodeSharedValue({ type, value }: VariantValue): Uint8Array {
   const w = new ByteWriter();
-  writeType(w, type);
+  writeType(w, type, 1);
   writeValue(w, type, value);
   return w.finish();
 }
 
-function writeType(w: ByteWriter, type: string): void {
+function writeType(w: ByteWriter, type: string, depth: number): void {
+  if (depth > MAX_TYPE_DEPTH) throw new RangeError(`type nesting deeper than ${MAX_TYPE_DEPTH}`);
   if (type.startsWith("Array(")) {
     w.u8(0x1e);
-    writeType(w, type.slice(6, -1));
+    writeType(w, type.slice(6, -1), depth + 1);
   } else if (type === "DateTime64(3)") {
     w.u8(0x13);
     w.u8(3);

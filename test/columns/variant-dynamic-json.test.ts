@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Column } from "../../src/columns/column.js";
 import { DynamicColumn } from "../../src/columns/dynamic.js";
 import { createColumn } from "../../src/columns/factory.js";
@@ -578,9 +578,15 @@ describe("JsonColumn", () => {
     const r = new ByteReader(w.finish().slice());
     c.readPrefix(r);
     c.decode(r, 1);
+    const keys = vi.spyOn(StringColumn.prototype, "bytesAt");
     for (const col of [first, c]) {
       col.append({ b: "y", d: 2n });
-      expect([...col.dynamicColumns.keys()]).toEqual([col === c ? "d" : "a"]);
+      // No scan of the shared paths: a new path goes there while there are any.
+      expect(keys).not.toHaveBeenCalled();
+      expect([...col.dynamicColumns.keys()]).toEqual(col === c ? [] : ["a"]);
+    }
+    keys.mockRestore();
+    for (const col of [first, c]) {
       expect(all(roundTrip(col).out)).toEqual(all(col));
     }
     expect(all(first)).toEqual([{ a: 1n, b: "x" }, {}, { b: "y", d: 2n }]);
@@ -641,6 +647,33 @@ describe("JsonColumn", () => {
     expect(() => c.append({ b: [6n], a: [1n, 2n, bad] })).toThrow(RangeError);
     c.append({ a: [3n], b: [4n] });
     expect(all(roundTrip(c).out)).toEqual([{ a: [1n] }, { a: [3n], b: [4n] }]);
+  });
+
+  it("refuses a path with an unpaired surrogate, which UTF-8 cannot hold", () => {
+    for (const type of ["JSON", "JSON(max_dynamic_paths=0)"]) {
+      const c = createColumn(type) as JsonColumn;
+      c.append({ "\u{1f600}": 1n });
+      for (const path of ["\uD800", "a\uDC00", "\uDE00\uD83D"]) {
+        expect(() => c.append({ b: 1n, [path]: 2n }), type).toThrow(/surrogate/);
+        expect(() => c.append({ o: { [path]: 2n } }), type).toThrow(/surrogate/);
+      }
+      c.append({ "\uFFFD": 3n, "\uE000": 2n });
+      expect(all(roundTrip(c).out)).toEqual([{ "\u{1f600}": 1n }, { "\uE000": 2n, "\uFFFD": 3n }]);
+    }
+  });
+
+  it("refuses an array nested deeper than it reads, wherever the path goes", () => {
+    const nested = (depth: number): unknown => {
+      let v: unknown = 1n;
+      for (let i = 0; i < depth; i++) v = [v];
+      return v;
+    };
+    for (const type of ["JSON", "JSON(max_dynamic_paths=0)"]) {
+      const c = createColumn(type);
+      c.append({ a: nested(63) });
+      expect(() => c.append({ a: nested(64) }), type).toThrow(RangeError);
+      expect(all(roundTrip(c).out), type).toEqual([{ a: nested(63) }]);
+    }
   });
 
   it("refuses a Tuple with names on some elements only", () => {
