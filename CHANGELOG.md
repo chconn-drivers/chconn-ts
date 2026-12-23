@@ -16,6 +16,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 - An error of a value that `append` refuses names the row, and that of an `InsertStream` the column too: `300 is not a valid UInt8 (column "n", row 5)`. That of a value in a `JSON` names its path: `(path "a.b", row 5)`. Its class is the same, and its `cause` is the error without them.
 - A row that `append` refuses leaves nothing in the column: the dictionary keys of a `LowCardinality` inside another type, and the dynamic paths and types of a `JSON` or `Dynamic`, that its first values had added stayed in the block.
 - A `LowCardinality` of floats keeps `-0` and `0` apart, as the server does: the second one of a block was stored as the first.
+- An array of `[key, value]` pairs for a `Map` that has a key twice is a RangeError: both were stored, and reading gave only the last.
 - The type name of an `EnumColumn` lists its values by number, as the server does. In a `Variant` or `Dynamic` with two Enums written in another order, an insert over HTTP stored the values of one as the other's.
 - `Date32Column` takes any date, as `DateTime64Column` does: one outside 1900 to 2299 was a RangeError, though the server stores and returns it exactly. Before 26.7 the server prints such a `Date32` as `2299-12-31`.
 - `chconn/compat` over TCP prints a `Date32` or `DateTime64` outside the years 0000 to 9999 as the first or last date of those, as the server does (it printed `0NaN-NaN-NaN` or `10000-01-01`), and one in the years 0 to 99 with a timezone in its own century.

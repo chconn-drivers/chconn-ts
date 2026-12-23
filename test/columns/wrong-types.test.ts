@@ -109,4 +109,26 @@ describe("a value that would be stored as another", () => {
     c.append(-0);
     expect(c.dictionary.length).toBe(1);
   });
+
+  it("Map refuses pairs with a key given twice", () => {
+    const c = createColumn("Map(String, UInt8)");
+    const message = 'Map(String, UInt8) has the key "same" twice (row 0)';
+    const pairs = [
+      ["same", 1],
+      ["other", 1],
+      ["same", 2],
+    ];
+    expect(() => c.append(pairs)).toThrow(new RangeError(message));
+    expect(() => c.append(pairs.values())).toThrow(new RangeError(message));
+    // Two spellings of one key.
+    const u = "61f0c404-5cb3-11e7-907b-a6006ad3dba0";
+    const uuids = createColumn("Map(UUID, UInt8)");
+    expect(() =>
+      uuids.append([
+        [u, 1],
+        [u.toUpperCase(), 2],
+      ]),
+    ).toThrow(RangeError);
+    expect([c.length, uuids.length]).toEqual([0, 0]);
+  });
 });

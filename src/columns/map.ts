@@ -53,12 +53,26 @@ export class MapColumn<K, V> implements Column<Map<K, V>> {
         this.keyColumn.append(k);
         this.valueColumn.append(v);
       }
+      if (!(value instanceof Map)) this.checkKeys(before);
     } catch (e) {
       this.keyColumn.truncate(before);
       this.valueColumn.truncate(before);
       throw atRow(e, this.length);
     }
     this.offs.push(this.keyColumn.length);
+  }
+
+  /** RangeError when two keys from row `from` of the key column on are the same: a Map has one. */
+  private checkKeys(from: number): void {
+    const seen = new Set<K>();
+    for (let i = from; i < this.keyColumn.length; i++) {
+      const k = this.keyColumn.at(i);
+      if (seen.has(k)) {
+        const text = typeof k === "string" ? JSON.stringify(k) : String(k);
+        throw new RangeError(`${this.type} has the key ${text} twice`);
+      }
+      seen.add(k);
+    }
   }
 
   /** @internal An empty map. */
