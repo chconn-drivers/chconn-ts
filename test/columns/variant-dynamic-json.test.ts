@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { ArrayColumn } from "../../src/columns/array.js";
 import type { Column } from "../../src/columns/column.js";
 import { DynamicColumn } from "../../src/columns/dynamic.js";
 import { createColumn } from "../../src/columns/factory.js";
@@ -831,6 +832,29 @@ describe("JsonColumn", () => {
       c.append({ a: nested(63) });
       expect(() => c.append({ a: nested(64) }), type).toThrow(RangeError);
       expect(all(roundTrip(c).out), type).toEqual([{ a: nested(63) }]);
+    }
+  });
+
+  it("refuses a typed path nested deeper than its type string reads", () => {
+    const nested = (depth: number, inner: Column<unknown>): Column<unknown> => {
+      let c = inner;
+      for (let i = 0; i < depth; i++) c = new ArrayColumn(c);
+      return c;
+    };
+    // The levels each type takes below the arrays.
+    for (const [type, levels] of [
+      ["String", 1],
+      ["Tuple(`((` Int8)", 2],
+      ["LowCardinality(Nullable(String))", 3],
+      ["MultiPolygon", 4],
+      ["JSON(b Array(Int8))", 3],
+    ] as const) {
+      const most = 63 - levels;
+      const c = new JsonColumn([["a", nested(most, createColumn(type))]]);
+      expect(createColumn(c.type).type).toBe(c.type);
+      const deeper = nested(most + 1, createColumn(type));
+      expect(() => new JsonColumn([["a", deeper]]), type).toThrow(RangeError);
+      expect(() => createColumn(`JSON(a ${deeper.type})`), type).toThrow(DecodeError);
     }
   });
 

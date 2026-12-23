@@ -267,3 +267,32 @@ export function formatType(node: TypeNode): string {
   if (node.args.length === 0) return node.name === "Tuple" ? "Tuple()" : node.name;
   return `${node.name}(${node.args.map((a) => formatArg(a, node.name)).join(", ")})`;
 }
+
+/** The levels the geo types that are Arrays take, themselves included. */
+const GEO_LEVELS: Record<string, number> = {
+  Ring: 2,
+  LineString: 2,
+  MultiLineString: 3,
+  Polygon: 3,
+  MultiPolygon: 4,
+};
+
+function levels(t: TypeNode): number {
+  let below = 0;
+  for (const a of t.args) {
+    if (a.kind === "type" || a.kind === "named") below = Math.max(below, levels(a.node));
+  }
+  return Math.max(GEO_LEVELS[t.name] ?? 1, 1 + below);
+}
+
+/** @internal Whether `createColumn` refuses `type`, the type of a column, for its nesting. */
+export function isTooDeep(type: string): boolean {
+  // Each level but a geo type's own has a parenthesis: most types are not parsed again.
+  if (type.split("(").length + 3 <= MAX_TYPE_DEPTH) return false;
+  try {
+    return levels(parseType(type)) > MAX_TYPE_DEPTH;
+  } catch (e) {
+    if (e instanceof DecodeError) return true;
+    throw e;
+  }
+}

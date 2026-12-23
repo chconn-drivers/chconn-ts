@@ -7,7 +7,14 @@ import { NullableColumn } from "./nullable.js";
 import { decodeSharedValue, encodeSharedValue, objectFromPaths } from "./shared-variant.js";
 import { sharedValueWriter } from "./shared-write.js";
 import { StringColumn } from "./string.js";
-import { checkText, quote, quoteIdent, quoteJsonPath } from "./type-parser.js";
+import {
+  checkText,
+  isTooDeep,
+  MAX_TYPE_DEPTH,
+  quote,
+  quoteIdent,
+  quoteJsonPath,
+} from "./type-parser.js";
 import { byName, VariantColumn, type VariantValue } from "./variant.js";
 
 /** Path names keep a leading byte order mark: `\uFEFFa` and `a` are two paths. */
@@ -210,6 +217,8 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     for (const p of this.skip) parts.push(`SKIP ${quoteIdent(p)}`);
     for (const re of this.skipRegexp) parts.push(`SKIP REGEXP ${quote(re)}`);
     this.type = parts.length ? `JSON(${parts.join(", ")})` : "JSON";
+    if (isTooDeep(this.type))
+      throw new RangeError(`JSON has a typed path nested deeper than ${MAX_TYPE_DEPTH - 1} levels`);
   }
 
   get length(): number {
