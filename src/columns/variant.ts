@@ -50,8 +50,8 @@ export function canonicalType(type: string): string | undefined {
   return name ?? undefined;
 }
 
-/** Why the server does not allow `type` inside a Variant (or Dynamic), or undefined. */
-function notAVariantMember(type: string): string | undefined {
+/** @internal Why the server does not allow `type` inside a Variant (or Dynamic), or undefined. */
+export function notAVariantMember(type: string): string | undefined {
   let node: TypeNode;
   try {
     node = parseType(type);
@@ -193,7 +193,9 @@ export class VariantColumn implements Column<VariantValue | null> {
     d = this.cols.findIndex((c) => c.type === type);
     if (d >= 0) return d;
     const canonical = canonicalType(type);
-    return canonical === undefined ? -1 : this.cols.findIndex((c) => c.type === canonical);
+    if (canonical === undefined) return -1;
+    d = this.cols.findIndex((c) => c.type === canonical);
+    return d >= 0 ? d : this.cols.findIndex((c) => canonicalType(c.type) === canonical);
   }
 
   /**

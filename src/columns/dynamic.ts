@@ -6,7 +6,13 @@ import { createColumn, createSentColumn } from "./factory.js";
 import { nameVaries } from "./server-names.js";
 import { SharedVariantColumn } from "./shared-variant.js";
 import { sharedValueOf } from "./shared-write.js";
-import { byName, canonicalType, VariantColumn, type VariantValue } from "./variant.js";
+import {
+  byName,
+  canonicalType,
+  notAVariantMember,
+  VariantColumn,
+  type VariantValue,
+} from "./variant.js";
 
 // Dynamic serialization versions: V1 also writes a max types count, V2 does not; the flattened
 // one (output_format_native_use_flattened_dynamic_and_json_serialization) is not read.
@@ -94,6 +100,8 @@ export class DynamicColumn implements Column<VariantValue | null> {
           cause: e,
         });
       }
+      const why = notAVariantMember(col.type);
+      if (why !== undefined) throw new RangeError(`${why}: ${col.type}`);
       if (nameVaries(col.type)) {
         this.addShared(col, value.value);
         this.unordered.set(value.type, col);

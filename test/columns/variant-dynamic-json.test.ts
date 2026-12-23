@@ -1484,6 +1484,11 @@ describe("Variant, Dynamic and JSON edge cases", () => {
           );
         }
       }
+      // Also by the name its server gave it, and by the one that createColumn does.
+      const sent = `Array(Variant(${types.join(", ")}))`;
+      for (const name of [sent, createColumn(sent).type]) e.append({ type: name, value: rows });
+      expect(e.variant.variants.length).toBe(2);
+      expect(all(e)).toEqual(Array.from({ length: 4 }, () => e.at(0)));
       // Of a type given by hand, the order is that of 26.8.
       expect(createColumn(b.types[0] as string).type).toBe(
         "Variant(Tuple(`from` UInt8), Tuple(a UInt8))",
@@ -1605,4 +1610,20 @@ describe("Variant, Dynamic and JSON edge cases", () => {
       Array.from({ length: 255 }, (_, i) => `FixedString(${i + 1})`),
     );
   });
+});
+
+it("a Dynamic refuses the types that it cannot have, whatever the names in them", () => {
+  for (const name of ["a", "from"]) {
+    const t = `Tuple(${name} UInt8)`;
+    const v = { [name]: 1 };
+    for (const [type, value, why] of [
+      [`Nullable(${t})`, v, "Nullable types are not allowed"],
+      [`Nullable(${t})`, null, "Nullable types are not allowed"],
+      [`Variant(${t})`, { type: t, value: v }, "nested Variant types are not allowed"],
+    ] as const) {
+      const c = new DynamicColumn();
+      for (let i = 0; i < 2; i++) expect(() => c.append({ type, value }), type).toThrow(why);
+      expect(c.length).toBe(0);
+    }
+  }
 });
