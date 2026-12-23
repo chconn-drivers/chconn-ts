@@ -100,6 +100,8 @@ export class DateTime64Column extends FixedColumn<BigInt64Array, Date> {
 
   /** Appends raw ticks without converting through `Date`. */
   appendTicks(ticks: bigint): void {
+    if (typeof ticks !== "bigint")
+      throw atRow(new RangeError(`${String(ticks)} is not a valid ${this.type}`), this.len);
     if (ticks < I64_MIN || ticks > I64_MAX) {
       throw atRow(new RangeError(`${ticks} out of range for ${this.type}`), this.len);
     }

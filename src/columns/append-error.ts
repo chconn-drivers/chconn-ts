@@ -17,10 +17,16 @@ export function atRow(e: unknown, row: number, column?: string, path?: string): 
   if (named) where += `path ${JSON.stringify(full)}, `;
   const message = `${cause.message} (${where}row ${row})`;
   // Not by the class's constructor, whose parameters are its own.
-  const out = Object.assign(new Error(message, { cause }), cause);
+  const out = new Error(message, { cause });
   Object.setPrototypeOf(out, Object.getPrototypeOf(cause));
   const stack = cause.stack?.replace(cause.message, () => message);
-  Object.defineProperty(out, "stack", { value: stack, writable: true, configurable: true });
+  const own = (value: unknown) => ({ value, writable: true, configurable: true });
+  Object.defineProperties(out, {
+    ...Object.getOwnPropertyDescriptors(cause), // `errors` of an AggregateError is not enumerable
+    message: own(message),
+    cause: own(cause),
+    stack: own(stack),
+  });
   located.set(out, { cause, path: named ? full : undefined });
   return out;
 }

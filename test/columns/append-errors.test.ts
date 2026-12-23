@@ -117,3 +117,23 @@ describe("an append error", () => {
     expect(atRow("text", 1)).toBe("text");
   });
 });
+
+it("keeps the fields of the error it names the row of", () => {
+  const cause = new AggregateError([new RangeError("bad element")], "bad cell");
+  const e = atRow(atRow(cause, 5), 2, "c") as AggregateError;
+  expect(e).toBeInstanceOf(AggregateError);
+  expect(e.message).toBe('bad cell (column "c", row 2)');
+  expect(e.cause).toBe(cause);
+  expect(e.errors).toBe(cause.errors);
+  expect(e.stack).toContain('bad cell (column "c", row 2)');
+  expect(Object.keys(e)).toEqual(Object.keys(cause));
+});
+
+it("appendTicks refuses a number and adds no row", () => {
+  const c = new DateTime64Column(3);
+  for (const v of [1, "1", null, undefined])
+    expect(() => c.appendTicks(v as unknown as bigint)).toThrow(
+      new RangeError(`${v} is not a valid DateTime64(3) (row 0)`),
+    );
+  expect(c.length).toBe(0);
+});
