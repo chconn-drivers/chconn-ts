@@ -365,6 +365,10 @@ function isAscii(b: Uint8Array): boolean {
   return true;
 }
 
+/** A Uint8Array of another realm (`node:vm`, an iframe), whose class is not this one's. */
+const isForeignBytes = (v: unknown): boolean =>
+  ArrayBuffer.isView(v) && (v as Uint8Array)[Symbol.toStringTag] === "Uint8Array";
+
 /** FixedString(N): N bytes per row, stored contiguously. */
 export class FixedStringColumn extends FixedStorage<Uint8Array, Uint8Array> {
   private readonly n: number;
@@ -397,7 +401,7 @@ export class FixedStringColumn extends FixedStorage<Uint8Array, Uint8Array> {
   }
 
   override append(value: Uint8Array): void {
-    if (!(value instanceof Uint8Array)) {
+    if (!(value instanceof Uint8Array) && !isForeignBytes(value)) {
       throw new RangeError(`${this.type} expects a Uint8Array, got ${typeof value}`);
     }
     if (value.length !== this.n) {
