@@ -8,6 +8,7 @@ import { LowCardinalityColumn } from "./low-cardinality.js";
 import { MapColumn } from "./map.js";
 import { NothingColumn } from "./nothing.js";
 import { NullableColumn } from "./nullable.js";
+import { ordersAs } from "./server-names.js";
 import {
   DECIMAL_BITS,
   GEO_ARRAYS,
@@ -37,7 +38,11 @@ type WriteRow = (w: ByteWriter, row: number) => void;
 const NULL_DISCRIMINATOR = 255;
 
 /** @internal A value would be nested deeper in shared data than it can be read from there. */
-export class TooDeepError extends RangeError {}
+export class TooDeepError extends RangeError {
+  constructor() {
+    super(`a value nested deeper than ${MAX_TYPE_DEPTH} levels`);
+  }
+}
 
 // `depth` is the level the reader has at the same place.
 
@@ -122,6 +127,10 @@ function writeType(w: ByteWriter, t: TypeNode, depth: number): void {
       inner(args[1]);
       return;
     case "Variant":
+      // The server numbers them in its own order, not in the one given.
+      if (!ordersAs([formatType(t)])) {
+        throw new RangeError(`server versions order the types of ${formatType(t)} differently`);
+      }
       w.u8(0x2a);
       w.uvarint(args.length);
       for (const a of args) inner(a);
@@ -301,6 +310,25 @@ function sharedValue(w: ByteWriter, b: Uint8Array, depth: number): void {
   w.bytes(b);
 }
 
+/** Writes rows of `c`, as it is now, each with its type. */
+function typedWriter(c: Column<unknown>, depth: number): WriteRow {
+  const t = new ByteWriter();
+  writeType(t, parseType(c.type), depth);
+  const type = t.finish();
+  const write = rowWriter(c, depth);
+  return (w, row) => {
+    w.bytes(type);
+    write(w, row);
+  };
+}
+
+/** @internal The first row of `c` as `sharedValueWriter` writes it; valid until `c` changes. */
+export function sharedValueOf(c: Column<unknown>): Uint8Array {
+  const w = new ByteWriter();
+  typedWriter(c, 1)(w, 0);
+  return w.finish();
+}
+
 /**
  * @internal Writes a row of `d` as Dynamic and JSON store a value outside their columns: the bytes
  * `decodeSharedValue` reads. UnsupportedTypeError for a type they cannot be written in, TooDeepError
@@ -313,14 +341,7 @@ export function sharedValueWriter(d: DynamicColumn, depth = 1): WriteRow {
     if (c instanceof SharedVariantColumn)
       return (w, row) => sharedValue(w, c.inner.bytesAt(row), depth);
     if (c.length === 0) return () => {};
-    const t = new ByteWriter();
-    writeType(t, parseType(c.type), depth);
-    const type = t.finish();
-    const write = rowWriter(c, depth);
-    return (w, row) => {
-      w.bytes(type);
-      write(w, row);
-    };
+    return typedWriter(c, depth);
   });
   return (w, row) => {
     const k = disc[row] as number;

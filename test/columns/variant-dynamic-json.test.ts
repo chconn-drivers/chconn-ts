@@ -1433,6 +1433,40 @@ describe("Variant, Dynamic and JSON edge cases", () => {
     });
   });
 
+  it("puts Dynamic values of types that server versions order differently in the shared variant", () => {
+    const d = new DynamicColumn();
+    const [from, a] = ["Tuple(from UInt8)", "Tuple(a UInt8)"];
+    const values = [1, 2, 3, 4].map((n) =>
+      n % 2 ? { type: from, value: { from: n } } : { type: a, value: { a: n } },
+    );
+    for (const v of values) d.append(v);
+    expect(d.variant.variants.map((c) => [c.type, c.length])).toEqual([
+      ["SharedVariant", 2],
+      [a, 2],
+    ]);
+    const quoted = values.map((v) => ({ ...v, type: v.type.replace("from", "`from`") }));
+    expect(all(d)).toEqual(quoted);
+    expect(all(roundTrip(d).out)).toEqual(quoted);
+    // A refused value leaves nothing behind.
+    expect(() => d.append({ type: from, value: { from: 256 } })).toThrow(/row 4/);
+    d.append({ type: from, value: { from: 5 } });
+    d.truncate(3);
+    d.append({ type: from, value: { from: 6 } });
+    expect(d.valueAt(3)).toEqual({ from: 6 });
+    d.reset();
+    d.append({ type: "JSON(`skip` UInt8)", value: { skip: 1 } });
+    d.append({ type: "Enum8('from' = 1)", value: "from" });
+    expect(d.variant.variants.map((c) => c.length)).toEqual([1, 1]);
+    // The server would number the types of this Variant in its own order.
+    const type = `Array(Variant(${a}, ${from}))`;
+    expect(() => d.append({ type, value: [{ type: a, value: { a: 1 } }] })).toThrow(
+      /server versions order the types of Variant.*row 2/,
+    );
+    expect(d.length).toBe(2);
+    d.append({ type: `Array(Variant(String, ${from}))`, value: [{ type: "String", value: "x" }] });
+    expect(all(roundTrip(d).out)).toEqual(all(d));
+  });
+
   it("matches a variant by any alias of its type", () => {
     const v = createColumn("Variant(Decimal32(2), String)") as VariantColumn;
     v.append({ type: "Decimal32(2)", value: "1.5" });

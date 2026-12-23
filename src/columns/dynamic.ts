@@ -3,7 +3,9 @@ import type { ByteReader, ByteWriter } from "../internal/bytes.js";
 import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { createColumn, createSentColumn } from "./factory.js";
+import { nameVaries } from "./server-names.js";
 import { SharedVariantColumn } from "./shared-variant.js";
+import { sharedValueOf } from "./shared-write.js";
 import { byName, canonicalType, VariantColumn, type VariantValue } from "./variant.js";
 
 // Dynamic serialization versions: V1 also writes a max types count, V2 does not; the flattened
@@ -23,6 +25,11 @@ export class DynamicColumn implements Column<VariantValue | null> {
   private v = new VariantColumn([this.shared]);
   /** The types that rows of this block added, each with the first of these rows. */
   private addedAt = new Map<Column<unknown>, number>();
+  /**
+   * The types, by the name given, that server versions name and so may order differently: their
+   * values go to the shared variant, which has no order. Each column holds one value at a time.
+   */
+  private unordered = new Map<string, Column<unknown>>();
 
   /** `type` is the column's type string (`Dynamic` by default). */
   constructor(type = "Dynamic") {
@@ -52,7 +59,9 @@ export class DynamicColumn implements Column<VariantValue | null> {
 
   /**
    * Appends `value.value` as type `value.type`; a type not seen yet gets a column of its own
-   * (any type `createColumn` accepts). RangeError when the type cannot be created.
+   * (any type `createColumn` accepts), or goes to the shared variant if server versions name the
+   * type differently (the names `from`, `select` and `values`, the JSON path `skip`). RangeError
+   * when the type cannot be created, or has a Variant whose types those versions order differently.
    */
   append(value: VariantValue | null): void {
     const row = this.length;
@@ -73,7 +82,11 @@ export class DynamicColumn implements Column<VariantValue | null> {
     }
     let d = this.v.indexOf(value.type);
     if (d < 0 || this.v.variants[d] === this.shared) {
-      let col: Column<unknown>;
+      let col = this.unordered.get(value.type);
+      if (col !== undefined) {
+        this.addShared(col, value.value);
+        return;
+      }
       try {
         col = createColumn(canonicalType(value.type) ?? value.type);
       } catch (e) {
@@ -81,10 +94,25 @@ export class DynamicColumn implements Column<VariantValue | null> {
           cause: e,
         });
       }
+      if (nameVaries(col.type)) {
+        this.addShared(col, value.value);
+        this.unordered.set(value.type, col);
+        return;
+      }
       d = this.v.addVariant(col);
       this.addedAt.set(col, this.length);
     }
     this.v.append({ type: (this.v.variants[d] as Column<unknown>).type, value: value.value });
+  }
+
+  private addShared(col: Column<unknown>, value: unknown): void {
+    try {
+      col.append(value);
+      this.shared.inner.appendBytes(sharedValueOf(col));
+    } finally {
+      col.reset();
+    }
+    this.v.addRowOf(this.shared);
   }
 
   /** @internal The default of Dynamic is NULL. */
@@ -107,6 +135,7 @@ export class DynamicColumn implements Column<VariantValue | null> {
     const before = this.v;
     if (before.variants.length > 1) this.v = new VariantColumn([this.shared]);
     this.addedAt.clear();
+    this.unordered.clear();
     return before;
   }
 

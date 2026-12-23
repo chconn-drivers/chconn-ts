@@ -178,6 +178,11 @@ export class VariantColumn implements Column<VariantValue | null> {
     this.push(d, col.length - 1);
   }
 
+  /** @internal Adds the row whose value was appended to `col`, one of the variants. */
+  addRowOf(col: Column<unknown>): void {
+    this.push(this.cols.indexOf(col), col.length - 1);
+  }
+
   /** @internal The index of the variant of type `type`, or -1. */
   indexOf(type: string): number {
     let d = this.names.indexOf(type);

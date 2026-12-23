@@ -9,6 +9,7 @@ import { inferJsonValue } from "../../src/columns/json.js";
 import { encodeSharedValue, SharedVariantColumn } from "../../src/columns/shared-variant.js";
 import { sharedValueWriter } from "../../src/columns/shared-write.js";
 import { quote } from "../../src/columns/type-parser.js";
+import type { VariantColumn } from "../../src/columns/variant.js";
 import { ConnectionError, DecodeError } from "../../src/errors.js";
 import { ByteReader, ByteWriter } from "../../src/internal/bytes.js";
 import { TRANSPORTS, urlOf } from "./transports.js";
@@ -35,6 +36,9 @@ function col(type: string, values: unknown[]): Column<unknown> {
   for (const v of values) c.append(v);
   return c;
 }
+
+const rowsOf = (c: Column<unknown>): unknown[] =>
+  Array.from({ length: c.length }, (_, i) => c.at(i));
 
 /** Row `i` of a JSON column: paths in every row, in some, and below another. */
 function pastLimitRow(i: number): Record<string, unknown> {
@@ -385,6 +389,64 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
         "Array(UInt64)",
       ],
     ]);
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
+  // A server sorts the types by their names as it writes them, some names in back quotes.
+  it.each([
+    ["Variant(Tuple(a UInt8), Tuple(`table` UInt8), Tuple(z UInt8))"],
+    ["Variant(Tuple(`Distinct` UInt8), Tuple(B UInt8), Array(Tuple(`all` UInt8)))"],
+  ])("stores the values of %s as those of their types", async (type) => {
+    const conn = await open();
+    const t = `chconn_ts_quoted_${transport}`;
+    const settings = { allow_suspicious_variant_types: 1 };
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    await conn.exec(`CREATE TABLE ${t} (id UInt8, v ${type}) ENGINE = Memory`, { settings });
+    const types = (createColumn(type) as VariantColumn).variants.map((c) => c.type);
+    const values = [...types, ...types].map((type, i) => {
+      const name = /(\w+)`? UInt8/.exec(type)?.[1] as string;
+      const value = { [name]: i };
+      return { type, value: type.startsWith("Array") ? [value] : value };
+    });
+    const ids = values.map((_, i) => i);
+    await conn.insert(`INSERT INTO ${t}`, { id: col("UInt8", ids), v: col(type, values) });
+    const sql = `SELECT CAST(variantType(v), 'String'), toString(v), v FROM ${t} ORDER BY id`;
+    const got = await rows(conn, sql);
+    expect(got.map((r) => r[0])).toEqual(values.map((v) => v.type));
+    expect(got.map((r) => /\d+/.exec(r[1] as string)?.[0])).toEqual(ids.map(String));
+    expect(got.map((r) => r[2])).toEqual(values);
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
+  // Versions differ in the back quotes of `from`, `select` and `values`.
+  it.each([
+    [["Tuple(from UInt8)", "Tuple(a UInt8)"]],
+    [["Tuple(a UInt8)", "Tuple(from UInt8)"]],
+    [["Tuple(`select` UInt8)", "Tuple(a UInt8)", "Tuple(FROM UInt8)"]],
+    [["Tuple(z Tuple(a UInt8))", "Tuple(z Tuple(Values UInt8))"]],
+    [["Array(Variant(String, Tuple(from UInt8)))", "Array(Tuple(a UInt8))"]],
+    [["Tuple(from UInt8)"]],
+  ])("stores Dynamic values of types that versions order differently: %j", async (types) => {
+    const conn = await open();
+    const t = `chconn_ts_dynamic_order_${transport}`;
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    await conn.exec(`CREATE TABLE ${t} (id UInt8, v Dynamic) ENGINE = Memory`);
+    const values = [...types, ...types].map((type, i) => {
+      const name = /(\w+)`? UInt8/.exec(type)?.[1] as string;
+      let value: unknown = { [name]: i };
+      if (type.startsWith("Tuple(z")) value = { z: value };
+      if (type.includes("Variant")) value = { type: "Tuple(from UInt8)", value };
+      return { type, value: type.startsWith("Array") ? [value] : value };
+    });
+    const ids = values.map((_, i) => i);
+    await conn.insert(`INSERT INTO ${t}`, { id: col("UInt8", ids), v: col("Dynamic", values) });
+    const sql = `SELECT CAST(dynamicType(v), 'String'), toString(v), v FROM ${t} ORDER BY id`;
+    const got = await rows(conn, sql);
+    const bare = (type: unknown): string => (type as string).replaceAll("`", "");
+    expect(got.map((r) => bare(r[0]))).toEqual(types.concat(types).map(bare));
+    expect(got.map((r) => /\d+/.exec(r[1] as string)?.[0])).toEqual(ids.map(String));
+    // The types as this driver names them.
+    expect(got.map((r) => r[2])).toEqual(rowsOf(col("Dynamic", values)));
     await conn.exec(`DROP TABLE ${t}`);
   });
 
