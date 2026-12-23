@@ -260,7 +260,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     }
     const rows = this.rows;
     const added: string[] = [];
-    const shared: [path: string, value: Uint8Array][] = [];
+    let shared: [path: string, value: Uint8Array][] | undefined;
     try {
       this.typed.forEach((c, k) => {
         if (typedValues.has(k)) c.append(typedValues.get(k));
@@ -270,6 +270,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
       for (const [path, v] of dynamicValues) {
         if (!this.dynamic.has(path)) {
           if (this.dynamic.size >= this.maxDynamicPaths || this.inSharedData(path)) {
+            shared ??= [];
             shared.push([path, encodeSharedValue(v)]);
             continue;
           }
@@ -281,11 +282,13 @@ export class JsonColumn implements Column<Record<string, unknown>> {
         this.dynamic.get(path)?.append(v);
       }
       for (const [path, d] of this.dynamic) if (!dynamicValues.has(path)) d.appendDefault();
-      // The server looks a path up by binary search.
-      shared.sort((a, b) => byName(a[0], b[0]));
-      for (const [path, v] of shared) {
-        this.shared.keyColumn.append(path);
-        (this.shared.valueColumn as StringColumn).appendBytes(v);
+      if (shared !== undefined) {
+        // The server looks a path up by binary search.
+        shared.sort((a, b) => byName(a[0], b[0]));
+        for (const [path, v] of shared) {
+          this.shared.keyColumn.append(path);
+          (this.shared.valueColumn as StringColumn).appendBytes(v);
+        }
       }
       this.shared.appendDefault(); // ends the row
       this.rows++;

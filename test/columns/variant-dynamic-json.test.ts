@@ -587,6 +587,67 @@ describe("JsonColumn", () => {
     expect(all(c)).toEqual([{ b: "x" }, { b: "y", d: 2n }]);
   });
 
+  it("keeps nothing of a row refused half-way in the rows after it", () => {
+    const bad = Symbol("bad");
+    for (const [type, good, half] of [
+      ["Array(Int64)", [7n], [1n, 2n, bad]],
+      ["Array(Array(Int64))", [[7n], []], [[1n], [2n], [3n, bad]]],
+      ["Array(Nullable(Int64))", [null, 5n], [1n, null, bad]],
+      ["Array(LowCardinality(String))", ["g"], ["a", "b", bad]],
+      [
+        "Array(Tuple(Int64, String))",
+        [[7n, "g"]],
+        [
+          [1n, "a"],
+          [2n, "b"],
+          [3n, bad],
+        ],
+      ],
+      [
+        "Map(String, Array(Int64))",
+        new Map([["g", [7n]]]),
+        new Map<string, unknown>([
+          ["a", [1n]],
+          ["b", [2n]],
+          ["c", [3n, bad]],
+        ]),
+      ],
+      ["Tuple(Array(Int64), Int64)", [[7n], 8n], [[1n, 2n], bad]],
+      [
+        "Variant(Tuple(Int64, Int64), UInt8)",
+        { type: "Tuple(Int64, Int64)", value: [7n, 8n] },
+        { type: "Tuple(Int64, Int64)", value: [1n, bad] },
+      ],
+      [
+        "Dynamic",
+        { type: "Array(Int64)", value: [7n] },
+        { type: "Array(Int64)", value: [1n, 2n, bad] },
+      ],
+    ] as [string, unknown, unknown][]) {
+      const full = `JSON(max_dynamic_paths=1, a Int64, m ${type}, z Int64)`;
+      const row = (m: unknown) => ({ a: 1n, m, z: 2n, d: "s", e: [4n] });
+      const c = createColumn(full);
+      const want = createColumn(full);
+      for (let i = 0; i < 2; i++) {
+        expect(() => c.append(row(half)), type).toThrow();
+        c.append(row(good));
+        want.append(row(good));
+      }
+      expect(all(roundTrip(c).out), type).toEqual(all(want));
+    }
+    // A path bound for shared data.
+    const c = createColumn("JSON(max_dynamic_paths=0)");
+    c.append({ a: [1n] });
+    expect(() => c.append({ b: [6n], a: [1n, 2n, bad] })).toThrow(RangeError);
+    c.append({ a: [3n], b: [4n] });
+    expect(all(roundTrip(c).out)).toEqual([{ a: [1n] }, { a: [3n], b: [4n] }]);
+  });
+
+  it("refuses a Tuple with names on some elements only", () => {
+    expect(() => createColumn("Tuple(a UInt8, String)")).toThrow();
+    expect(() => createColumn("JSON(t Tuple(UInt8, a String))")).toThrow();
+  });
+
   it("returns typed Variant and Dynamic paths as bare values, as dynamic paths are", () => {
     const c = createColumn("JSON(v Variant(String, UInt8), d Dynamic)");
     c.append({ v: { type: "UInt8", value: 3 }, d: { type: "String", value: "s" } });
