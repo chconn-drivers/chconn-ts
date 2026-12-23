@@ -502,6 +502,57 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
     }
   });
 
+  it("writes Variant and Dynamic members with an Enum's values in any order", async () => {
+    const conn = await open();
+    const [a, b] = ["Enum8('a' = 1, 'b' = -2)", "Enum8('b' = 1, 'a' = -2)"];
+    const [sortedA, sortedB] = ["Enum8('b' = -2, 'a' = 1)", "Enum8('a' = -2, 'b' = 1)"];
+    const variant = `Variant(${a}, ${b})`;
+    const values = [
+      { type: a, value: "a" },
+      { type: b, value: "a" },
+      { type: b, value: "b" },
+    ];
+    // A path of such a Variant, past the limit of the JSON type it is written in.
+    const path = col("Dynamic", [{ type: `Array(${variant})`, value: values }]);
+    const w = new ByteWriter();
+    w.u64(0n);
+    w.uvarint(1);
+    w.uvarint(1);
+    w.string("p");
+    path.writePrefix(w);
+    path.encode(w);
+    w.u64(0n);
+    const one = createColumn("JSON(max_dynamic_paths=0)");
+    const r = new ByteReader(w.finish().slice());
+    one.readPrefix(r);
+    one.decode(r, 1);
+    const t = `chconn_ts_enum_order_${transport}`;
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    await conn.exec(
+      `CREATE TABLE ${t} (v Array(${variant}), d Array(Dynamic), j JSON(max_dynamic_paths=0))
+      ENGINE = Memory`,
+      { settings: { allow_suspicious_variant_types: 1 } },
+    );
+    await conn.insert(`INSERT INTO ${t} VALUES`, {
+      v: col(`Array(${variant})`, [values]),
+      d: col("Array(Dynamic)", [values]),
+      j: one,
+    });
+    const text = [
+      ["a", sortedA],
+      ["a", sortedB],
+      ["b", sortedB],
+    ];
+    expect(
+      await rows(
+        conn,
+        `SELECT arrayMap(x -> (toString(x), variantType(x)), v),
+          arrayMap(x -> (toString(x), dynamicType(x)), d), toJSONString(j) FROM ${t}`,
+      ),
+    ).toEqual([[text, text, '{"p":["a","a","b"]}']]);
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
   it("reads and writes a SimpleAggregateFunction as a shared value", async () => {
     const conn = await open();
     const uniq = "SimpleAggregateFunction(groupUniqArrayArray(300), Array(UInt8))";

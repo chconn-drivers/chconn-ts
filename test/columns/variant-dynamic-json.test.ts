@@ -190,6 +190,40 @@ describe("VariantColumn", () => {
   });
 });
 
+describe("Enum members written by hand", () => {
+  // The server sorts an Enum's values by number, then a Variant's members by name.
+  const a = "Enum8('a' = 1, 'b' = -2)";
+  const b = "Enum8('b' = 1, 'a' = -2)";
+  const [sortedA, sortedB] = ["Enum8('b' = -2, 'a' = 1)", "Enum8('a' = -2, 'b' = 1)"];
+
+  it("are named and ordered as the server does", () => {
+    expect(createColumn("Enum16('z' = 300, 'x' = -5, 'y' = 2)").type).toBe(
+      "Enum16('x' = -5, 'y' = 2, 'z' = 300)",
+    );
+    const v = createColumn(`Variant(${a}, ${b})`);
+    expect(v.type).toBe(`Variant(${sortedB}, ${sortedA})`);
+    v.append({ type: a, value: "a" });
+    v.append({ type: sortedB, value: "a" });
+    expect(all(v)).toEqual([
+      { type: sortedA, value: "a" },
+      { type: sortedB, value: "a" },
+    ]);
+    expect(() => createColumn(`Variant(${a}, ${sortedA})`)).toThrow(DecodeError);
+  });
+
+  it("are one member of a Dynamic in any order", () => {
+    const d = new DynamicColumn();
+    d.append({ type: a, value: "a" });
+    d.append({ type: sortedA, value: "b" });
+    d.append({ type: b, value: "a" });
+    expect(all(d)).toEqual([
+      { type: sortedA, value: "a" },
+      { type: sortedA, value: "b" },
+      { type: sortedB, value: "a" },
+    ]);
+  });
+});
+
 describe("DynamicColumn", () => {
   it("makes a column for each new type and keeps the server's order", () => {
     const c = createColumn("Dynamic") as DynamicColumn;

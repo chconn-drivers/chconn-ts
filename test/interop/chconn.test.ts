@@ -161,6 +161,10 @@ function withoutGoZeroRowPrefix(go: Uint8Array): Uint8Array {
   return fromHex(parts.join(zeroRowKind));
 }
 
+// uuid_ip_enum has an Enum written by hand; chconn-ts names it as ClickHouse does, by number.
+const goEnum = "Enum8('a' = 1, 'b' = -2, 'c d' = 127)";
+const serverEnum = "Enum8('b' = -2, 'a' = 1, 'c d' = 127)";
+
 describe.each(NATIVE)("Go chconn fixture %s.native", (name) => {
   const goBytes = readBytes(`native/${name}.native`);
   const bytes = name === "multi_block" ? withoutGoZeroRowPrefix(goBytes) : goBytes;
@@ -175,7 +179,7 @@ describe.each(NATIVE)("Go chconn fixture %s.native", (name) => {
       values: blocks.flatMap((b) => {
         const col = b.columns[k] as Column<unknown>;
         expect(b.names[k]).toBe(c.name);
-        expect(col.type).toBe(c.type);
+        expect(col.type).toBe(c.type === goEnum ? serverEnum : c.type);
         return Array.from({ length: col.length }, (_, i) => toClickHouseText(col, i));
       }),
     }));
@@ -184,7 +188,7 @@ describe.each(NATIVE)("Go chconn fixture %s.native", (name) => {
 
   it("re-encodes to identical bytes", async () => {
     const again = await writeBlocks((await readBlocks(bytes)).map(record));
-    expect(hex(again)).toBe(hex(bytes));
+    expect(hex(again)).toBe(hex(bytes).replace(ascii(goEnum), ascii(serverEnum)));
   });
 });
 

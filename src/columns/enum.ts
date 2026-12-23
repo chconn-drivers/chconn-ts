@@ -10,7 +10,9 @@ export class EnumColumn extends FixedColumn<EnumArray, string> {
   private readonly byValue = new Map<number, string>();
 
   constructor(bits: 8 | 16, entries: ReadonlyArray<[string, number]>) {
-    const type = `Enum${bits}(${entries.map(([n, v]) => `${quote(n)} = ${v}`).join(", ")})`;
+    // In the server's order, which a Variant sorts its members by.
+    const sorted = entries.toSorted((a, b) => a[1] - b[1]);
+    const type = `Enum${bits}(${sorted.map(([n, v]) => `${quote(n)} = ${v}`).join(", ")})`;
     super((bits === 8 ? Int8Array : Int16Array) as TypedArrayCtor<EnumArray>, type);
     const min = -(2 ** (bits - 1));
     const max = 2 ** (bits - 1) - 1;
