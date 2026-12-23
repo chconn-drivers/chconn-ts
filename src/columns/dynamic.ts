@@ -140,7 +140,6 @@ export class DynamicColumn implements Column<VariantValue | null> {
       const shared = new SharedVariantColumn();
       const names: string[] = [];
       for (let n = r.uvarint(); n > 0; n--) names.push(r.string());
-      names.sort(byName);
       const cols: Column<unknown>[] = names.map((t) => createSentColumn(t));
       const at = names.filter((t) => byName(t, shared.type) < 0).length;
       const v = new VariantColumn(

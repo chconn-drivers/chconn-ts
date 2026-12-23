@@ -233,9 +233,12 @@ export function quote(s: string): string {
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** A Tuple element name: as is when it is an identifier, otherwise backtick-quoted. */
+/** The identifiers that a server (26.8; older ones have fewer) writes in back quotes. */
+const QUOTED = /^(?:all|distinct|from|null|select|table|values)$/i;
+
+/** A Tuple element name: as is when the server writes it so, otherwise backtick-quoted. */
 export const quoteIdent = (s: string): string => {
-  if (IDENT.test(s)) return s;
+  if (IDENT.test(s) && !QUOTED.test(s)) return s;
   checkText(s, "name");
   return `\`${s.replace(/[\\`]/g, "\\$&")}\``;
 };

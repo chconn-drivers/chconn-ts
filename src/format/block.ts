@@ -13,11 +13,19 @@ export class Block {
   readonly rows: number;
   readonly names: readonly string[];
   readonly columns: readonly Column<unknown>[];
+  /** @internal The columns' types as they were sent: a server's version tells which names it quotes. */
+  readonly types: readonly string[];
 
-  private constructor(rows: number, names: readonly string[], columns: readonly Column<unknown>[]) {
+  private constructor(
+    rows: number,
+    names: readonly string[],
+    columns: readonly Column<unknown>[],
+    types: readonly string[],
+  ) {
     this.rows = rows;
     this.names = names;
     this.columns = columns;
+    this.types = types;
   }
 
   /** @internal */
@@ -25,8 +33,9 @@ export class Block {
     rows: number,
     names: readonly string[],
     columns: readonly Column<unknown>[],
+    types: readonly string[] = columns.map((c) => c.type),
   ): Block {
-    return new Block(rows, names, columns);
+    return new Block(rows, names, columns, types);
   }
 
   column(name: string): Column<unknown>;
@@ -105,6 +114,7 @@ export function decodeBlock(
     if (numColumns > 0 && rows > r.remaining()) throw new NeedMoreData(r.offset + rows);
     const names: string[] = [];
     const columns: Column<unknown>[] = [];
+    const types: string[] = [];
     for (let i = 0; i < numColumns; i++) {
       const name = r.string();
       const type = r.string();
@@ -134,8 +144,9 @@ export function decodeBlock(
       }
       names.push(name);
       columns.push(col);
+      types.push(type);
     }
-    return Block.create(rows, names, columns);
+    return Block.create(rows, names, columns, types);
   } catch (e) {
     r.offset = start;
     throw e;

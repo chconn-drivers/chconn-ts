@@ -974,8 +974,8 @@ class NativeBody {
       this.started = true;
       this.first = await this.pull(undefined);
       if (this.first === undefined) return this.end();
-      const { names, columns } = this.first.block;
-      return { kind: "data", block: Block.create(0, names, columns) };
+      const { names, columns, types } = this.first.block;
+      return { kind: "data", block: Block.create(0, names, columns, types) };
     }
     const first = this.first;
     if (first !== undefined) {

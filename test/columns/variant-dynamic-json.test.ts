@@ -76,6 +76,19 @@ describe("type parser: Variant, Dynamic and JSON arguments", () => {
     expect(parseType(t).args[0]?.kind).toBe("named");
   });
 
+  it.each(["all", "Distinct", "from", "NULL", "select", "table", "Values"])(
+    "quotes the name %s, as the server does",
+    (n) => {
+      const types = [`Tuple(${n} UInt8)`, `Nested(${n} UInt8)`, `JSON(${n} UInt8, SKIP ${n})`];
+      for (const t of types) {
+        const quoted = t.replaceAll(n, `\`${n}\``);
+        expect(createColumn(t).type).toBe(quoted);
+        expect(formatType(parseType(t))).toBe(quoted);
+      }
+      expect(createColumn(`Tuple(x${n} UInt8)`).type).toBe(`Tuple(x${n} UInt8)`);
+    },
+  );
+
   it("reads SKIP and REGEXP in any case, as the server does", () => {
     expect(formatType(parseType("JSON(skip a.b, Skip regexp 'x')"))).toBe(
       "JSON(SKIP `a.b`, SKIP REGEXP 'x')",
@@ -1375,24 +1388,48 @@ describe("Variant, Dynamic and JSON edge cases", () => {
     it("names a server sorts by its quotes", () => {
       const [t, a] = ["Tuple(`table` UInt8)", "Tuple(a UInt8)"];
       const rows = [
-        { type: "Tuple(table UInt8)", value: { table: 7 } },
+        { type: t, value: { table: 7 } },
         { type: a, value: { a: 8 } },
       ];
       const c = read(block(`Array(Variant(${t}, ${a}))`, [...u64(0), ...u64(2), 0, 1, 7, 8], 1));
       expect(c.at(0)).toEqual(rows);
-      expect(c.type).toBe(`Array(Variant(Tuple(table UInt8), ${a}))`);
-      // A Dynamic that has the type takes its values, and does not add it again.
-      const type = str(`Array(Variant(${t}, ${a}))`);
-      const list = [...u64(1), 1, 1, ...type, ...u64(0), ...u64(0)];
-      const d = read(block("Dynamic", [...list, 0, ...u64(2), 0, 1, 7, 8], 1)) as DynamicColumn;
-      d.append(d.at(0));
-      expect(d.variant.variants.map((v) => v.type)).toEqual([c.type, "SharedVariant"]);
-      expect(all(d)).toEqual([d.at(0), d.at(0)]);
-      expect(d.valueAt(1)).toEqual(rows);
-      expect(all(again(d))).toEqual(all(d));
+      expect(c.type).toBe(`Array(Variant(${t}, ${a}))`);
       expect(again(c).at(0)).toEqual(rows);
       const prefix = [...u64(1), 2, 2, ...str(t), ...str(a), ...u64(0)];
-      expect(all(read(block("Dynamic", [...prefix, 1, 2, 7, 8], 2)))).toEqual(rows);
+      const d = read(block("Dynamic", [...prefix, 1, 2, 7, 8], 2));
+      expect(all(d)).toEqual(rows);
+      expect(all(again(d))).toEqual(rows);
+    });
+
+    // Servers before 26.8 write `from` without quotes.
+    it("names that servers quote differently", () => {
+      const types = ["Tuple(a UInt8)", "Tuple(from UInt8)"];
+      const rows = [
+        { type: "Tuple(a UInt8)", value: { a: 7 } },
+        { type: "Tuple(`from` UInt8)", value: { from: 8 } },
+      ];
+      const b = decodeBlock(block(`Variant(${types.join(", ")})`, [...u64(0), 0, 1, 7, 8], 2));
+      const c = b.columns[0] as Column<unknown>;
+      expect(b.types).toEqual(["Variant(Tuple(a UInt8), Tuple(from UInt8))"]);
+      expect(all(c)).toEqual(rows);
+      expect(all(again(c))).toEqual(rows);
+      const prefix = [...u64(1), 2, 2, ...types.flatMap(str), ...u64(0)];
+      const d = read(block("Dynamic", [...prefix, 1, 2, 7, 8], 2));
+      expect(all(d)).toEqual(rows);
+      expect(all(again(d))).toEqual(rows);
+      // A Dynamic that has the type takes its values, and does not add it again.
+      const type = str(`Array(Variant(${types.join(", ")}))`);
+      const list = [...u64(1), 1, 1, ...type, ...u64(0), ...u64(0)];
+      const e = read(block("Dynamic", [...list, 0, ...u64(2), 0, 1, 7, 8], 1)) as DynamicColumn;
+      e.append(e.at(0));
+      expect(e.variant.variants.map((v) => v.type)).toEqual([`Array(${c.type})`, "SharedVariant"]);
+      expect(all(e)).toEqual([e.at(0), e.at(0)]);
+      expect(e.valueAt(1)).toEqual(rows);
+      expect(all(again(e))).toEqual(all(e));
+      // Of a type given by hand, the order is that of 26.8.
+      expect(createColumn(b.types[0] as string).type).toBe(
+        "Variant(Tuple(`from` UInt8), Tuple(a UInt8))",
+      );
     });
   });
 
