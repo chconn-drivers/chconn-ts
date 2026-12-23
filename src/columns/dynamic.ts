@@ -21,6 +21,8 @@ export class DynamicColumn implements Column<VariantValue | null> {
   readonly type: string;
   private shared = new SharedVariantColumn();
   private v = new VariantColumn([this.shared]);
+  /** The types that rows of this block added, each with the first of these rows. */
+  private addedAt = new Map<Column<unknown>, number>();
 
   /** `type` is the column's type string (`Dynamic` by default). */
   constructor(type = "Dynamic") {
@@ -54,16 +56,17 @@ export class DynamicColumn implements Column<VariantValue | null> {
    */
   append(value: VariantValue | null): void {
     const row = this.length;
+    const before = row === 0 ? this.startOver() : undefined;
     try {
       this.add(value);
     } catch (e) {
+      this.dropAdded(row);
+      if (before !== undefined) this.v = before;
       throw atRow(e, row);
     }
   }
 
   private add(value: VariantValue | null): void {
-    // A block's types start over: a reset column keeps the last block's for decoding only.
-    if (this.v.length === 0) this.v.dropEmpty(this.shared);
     if (value === null) {
       this.v.append(null);
       return;
@@ -79,29 +82,45 @@ export class DynamicColumn implements Column<VariantValue | null> {
         });
       }
       d = this.v.addVariant(col);
+      this.addedAt.set(col, this.length);
     }
-    try {
-      this.v.append({ type: (this.v.variants[d] as Column<unknown>).type, value: value.value });
-    } catch (e) {
-      this.v.dropEmpty(this.shared);
-      throw e;
-    }
+    this.v.append({ type: (this.v.variants[d] as Column<unknown>).type, value: value.value });
   }
 
   /** @internal The default of Dynamic is NULL. */
   appendDefault(): void {
-    if (this.v.length === 0) this.v.dropEmpty(this.shared);
+    if (this.v.length === 0) this.startOver();
     this.v.appendDefault();
   }
 
-  /** @internal Also drops the types left with no rows. */
+  /** @internal Also drops the types that the dropped rows added. */
   truncate(length: number): void {
     this.v.truncate(length);
-    this.v.dropEmpty(this.shared);
+    this.dropAdded(length);
+  }
+
+  /**
+   * A block's types start over: a reset column keeps the last block's for decoding only. Returns the
+   * variant with those.
+   */
+  private startOver(): VariantColumn {
+    const before = this.v;
+    if (before.variants.length > 1) this.v = new VariantColumn([this.shared]);
+    this.addedAt.clear();
+    return before;
+  }
+
+  private dropAdded(length: number): void {
+    if (this.addedAt.size === 0) return;
+    const gone = new Set<Column<unknown>>();
+    for (const [c, row] of this.addedAt) if (row >= length) gone.add(c);
+    for (const c of gone) this.addedAt.delete(c);
+    this.v.drop(gone);
   }
 
   reset(): void {
     this.v.reset();
+    this.addedAt.clear();
   }
 
   /** @internal Reads the types list and makes a column for each. */
@@ -131,6 +150,7 @@ export class DynamicColumn implements Column<VariantValue | null> {
       v.readPrefix(r);
       this.shared = shared;
       this.v = v;
+      this.addedAt.clear();
     } catch (e) {
       r.offset = begin;
       throw e;
@@ -150,6 +170,7 @@ export class DynamicColumn implements Column<VariantValue | null> {
   /** @internal */
   decode(r: ByteReader, rows: number): void {
     this.v.decode(r, rows);
+    this.addedAt.clear();
   }
 
   /** @internal */

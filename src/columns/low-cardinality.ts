@@ -47,6 +47,9 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   private keys = new Map<unknown, number>();
   /** False after decode: `keys` must be rebuilt from the dictionary before use. */
   private keysValid = true;
+  /** The row that added each key, from key `firstAdded` on: the ones before were read. */
+  private addedAt = new Uint32Array(0);
+  private firstAdded = 0;
   /**
    * Dictionary values already read by `at`, by key: decoding a string once per key, not per row.
    * Only primitives, so rows never share an object. Cleared whenever the dictionary is replaced;
@@ -114,6 +117,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     const existing = this.keys.get(key);
     if (existing === undefined) {
       this.keys.set(key, n);
+      this.added(n);
       this.push(n);
     } else {
       this.dictionary.truncate(n);
@@ -121,12 +125,19 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     }
   }
 
-  /** @internal Truncates the rows; the dictionary may keep now-unused keys. */
+  /** @internal Also drops the dictionary keys that the dropped rows added. */
   truncate(length: number): void {
     if (length < 0 || length > this.len) {
       throw new RangeError(`cannot truncate to ${length}: length is ${this.len}`);
     }
     this.len = length;
+    let keep = this.dictionary.length;
+    while (keep > this.firstAdded && (this.addedAt[keep - 1] as number) >= length) keep--;
+    if (keep === this.dictionary.length) return;
+    for (let k = keep; k < this.dictionary.length; k++)
+      this.keys.delete(dedupeKey(this.dictionary.at(k), this.type));
+    this.dictionary.truncate(keep);
+    this.decoded.length = Math.min(this.decoded.length, keep);
   }
 
   reset(): void {
@@ -230,6 +241,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.len = rows;
     this.keys.clear();
     this.keysValid = false;
+    this.firstAdded = this.dictionary.length;
   }
 
   private resetDictionary(): void {
@@ -239,6 +251,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.keysValid = true;
     // Key 0 is the null placeholder: the dictionary's default value.
     if (this.nullable) this.dictionary.appendDefault();
+    this.firstAdded = this.dictionary.length;
   }
 
   private ensureKeys(): void {
@@ -260,7 +273,18 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     const k = this.dictionary.length;
     this.dictionary.append(value);
     this.keys.set(key, k);
+    this.added(k);
     return k;
+  }
+
+  /** Notes that the row being appended added key `k`. */
+  private added(k: number): void {
+    if (k >= this.addedAt.length) {
+      const next = new Uint32Array(Math.max(k * 2, 16));
+      next.set(this.addedAt);
+      this.addedAt = next;
+    }
+    this.addedAt[k] = this.len;
   }
 
   private push(k: number): void {

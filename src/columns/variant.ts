@@ -215,18 +215,18 @@ export class VariantColumn implements Column<VariantValue | null> {
     return d;
   }
 
-  /** @internal Removes the variants with no rows, except `keep`, renumbering the rows. */
-  dropEmpty(keep?: Column<unknown>): void {
+  /** @internal Removes `gone`, variants with no rows, renumbering the rows. */
+  drop(gone: ReadonlySet<Column<unknown>>): void {
     const to: number[] = [];
     const cols: Column<unknown>[] = [];
     const names: string[] = [];
     this.cols.forEach((c, d) => {
-      if (c.length === 0 && c !== keep) return;
+      if (gone.has(c)) return;
       to[d] = cols.length;
       cols.push(c);
       names.push(this.names[d] as string);
     });
-    if (cols.length === this.cols.length || cols.length === 0) return;
+    if (cols.length === this.cols.length) return;
     for (let i = 0; i < this.len; i++) {
       const d = this.disc[i] as number;
       if (d !== NULL_DISCRIMINATOR) this.disc[i] = to[d] as number;
