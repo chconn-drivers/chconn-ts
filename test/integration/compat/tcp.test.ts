@@ -141,6 +141,7 @@ describe("compat query() over TCP equals the official client over HTTP", () => {
     const query = `SELECT number AS n, ${secs}[n + 1] AS s,
         reinterpret(toInt64(s * 1000 + 250), 'DateTime64(3, \\'UTC\\')') AS utc,
         reinterpret(toInt64(s * 1000 + 250), 'DateTime64(3, \\'Asia/Tokyo\\')') AS tokyo,
+        reinterpret(toInt64(s * 1000 + 250), 'DateTime64(3, \\'Fixed/UTC-05:30:15\\')') AS fixed,
         toDate32('1970-01-01') + toInt32([-800000, -719528, -40000, 120530, 2932896, 2932897, 10000000][n + 1]) AS d
       FROM numbers(7)`;
     const params = { query, format: "JSONEachRow" } as const;

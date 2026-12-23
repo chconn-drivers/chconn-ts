@@ -444,13 +444,16 @@ function ymd(day: number): string {
 
 /** Wall-clock time in a timezone, from Intl (ICU tzdata), with a per-day offset cache. */
 class Zone {
+  /** The offset in seconds of a zone that has one, which Intl does not know by the server's name. */
+  private readonly fixed: number | undefined;
   private readonly fmt: Intl.DateTimeFormat | undefined;
   /** Day number → that day's offset, or undefined when it changes during the day. */
   private readonly days = new Map<number, number | undefined>();
 
   constructor(name: string) {
+    this.fixed = name === "UTC" ? 0 : fixedOffset(name);
     this.fmt =
-      name === "UTC"
+      this.fixed !== undefined
         ? undefined
         : new Intl.DateTimeFormat("en-US", {
             timeZone: name,
@@ -466,7 +469,7 @@ class Zone {
 
   /** Offset from UTC in seconds at Unix time `sec`. */
   private offsetAt(sec: number): number {
-    if (this.fmt === undefined) return 0;
+    if (this.fmt === undefined) return this.fixed ?? 0;
     const p: Record<string, string> = {};
     for (const part of this.fmt.formatToParts(sec * 1000)) p[part.type] = part.value;
     const local = Date.UTC(
@@ -508,6 +511,14 @@ class Zone {
     const s = local - day * 86400;
     return `${this.dayText}${pad2(Math.floor(s / 3600))}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}`;
   }
+}
+
+/** The offset in seconds of `Fixed/UTC+hh:mm:ss`, the server's zones of one offset. */
+function fixedOffset(name: string): number | undefined {
+  const m = /^Fixed\/UTC([+-])(\d\d):(\d\d):(\d\d)$/.exec(name);
+  if (m === null) return undefined;
+  const offset = Number(m[2]) * 3600 + Number(m[3]) * 60 + Number(m[4]);
+  return m[1] === "-" ? -offset : offset;
 }
 
 const zones = new Map<string, Zone>();

@@ -208,3 +208,6 @@ Every intentional difference between `chconn/compat` and the official client.
   value it holds (`1899-12-31 23:59:59.25`); the value itself is the same. So for a `DateTime64` after 2299 and a
   `Date32` outside 1900 to 2299 (`2299-12-31` there): chconn prints the value, within the years 0000 to 9999, as 26.8
   does.
+  A time before 1970 in one of about 110 timezones (`Europe/Amsterdam`, `Africa/Accra`) can have another offset over
+  TCP than the server prints: the timezone data of Node.js gives these zones the history of another zone
+  (`1900-01-01 00:00:00` for `00:19:32` in Amsterdam). From 1970 on all zones agree.

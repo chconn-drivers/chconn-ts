@@ -588,6 +588,12 @@ describe("dates far from now", () => {
     ["America/New_York", -62167132800n, "0000-01-01 19:03:58"],
     ["Asia/Tokyo", 253402300799n, "9999-12-31 23:59:59"],
     ["Asia/Tokyo", 10413792000n, "2300-01-01 09:00:00"],
+    ["Fixed/UTC+05:30:00", 0n, "1970-01-01 05:30:00"],
+    ["Fixed/UTC-05:30:15", 0n, "1969-12-31 18:29:45"],
+    ["Fixed/UTC+24:00:00", 0n, "1970-01-02 00:00:00"],
+    ["Fixed/UTC+05:30:00", -59011459200n, "0100-01-01 05:30:00"],
+    // An offset with seconds: +5:21:10, until 1906.
+    ["Asia/Kolkata", -2208988800n, "1900-01-01 05:21:10"],
   ])("DateTime64 in %s of %i s is %s", (tz, sec, text) => {
     const c = createColumn(`DateTime64(3, '${tz}')`) as DateTime64Column;
     c.appendTicks(sec * 1000n + 250n);
