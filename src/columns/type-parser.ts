@@ -210,12 +210,22 @@ class Parser {
   }
 }
 
+const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
+
+/** @internal RangeError when `s` has an unpaired surrogate: UTF-8 has none, it would be changed. */
+export function checkText(s: string, what: string): void {
+  if (UNPAIRED_SURROGATE.test(s))
+    throw new RangeError(`${what} ${JSON.stringify(s)} has an unpaired surrogate`);
+}
+
 export function parseType(type: string): TypeNode {
+  checkText(type, "type");
   return new Parser(type).parseAll();
 }
 
 /** Single-quotes `s` as ClickHouse writes it in type strings (see UNESCAPE). */
 export function quote(s: string): string {
+  checkText(s, "name");
   let out = "'";
   for (const c of s) out += ESCAPE[c] ?? c;
   return `${out}'`;
@@ -224,8 +234,11 @@ export function quote(s: string): string {
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** A Tuple element name: as is when it is an identifier, otherwise backtick-quoted. */
-export const quoteIdent = (s: string): string =>
-  IDENT.test(s) ? s : `\`${s.replace(/[\\`]/g, "\\$&")}\``;
+export const quoteIdent = (s: string): string => {
+  if (IDENT.test(s)) return s;
+  checkText(s, "name");
+  return `\`${s.replace(/[\\`]/g, "\\$&")}\``;
+};
 
 /** A JSON typed path: quoted as `quoteIdent` does, and also when it reads as the SKIP keyword. */
 export const quoteJsonPath = (s: string): string =>

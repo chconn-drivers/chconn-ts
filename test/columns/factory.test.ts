@@ -22,6 +22,7 @@ import {
   IntervalColumn,
   IPv4Column,
   IPv6Column,
+  JsonColumn,
   LowCardinalityColumn,
   MapColumn,
   NothingColumn,
@@ -256,5 +257,35 @@ describe("createColumn", () => {
       expect(() => createColumn(nest(100))).toThrow(DecodeError);
       expect(() => createColumn(nest(100000))).toThrow(DecodeError);
     });
+  });
+});
+
+describe("names in a type string", () => {
+  const types = (name: string): string[] => [
+    `JSON(\`${name}\` UInt8)`,
+    `JSON(a.\`${name}\` UInt8)`,
+    `JSON(SKIP \`${name}\`)`,
+    `JSON(SKIP REGEXP '${name}')`,
+    `Tuple(\`${name}\` UInt8)`,
+    `Nested(\`${name}\` UInt8)`,
+    `Enum8('${name}' = 1)`,
+    `DateTime('${name}')`,
+  ];
+
+  it("refuses an unpaired surrogate, which UTF-8 cannot hold", () => {
+    for (const name of ["\uD800", "a\uDC00", "\uDE00\uD83D"]) {
+      for (const type of types(name)) {
+        expect(() => createColumn(type), type).toThrow(RangeError);
+        expect(() => createColumn(type), type).toThrow(/surrogate/);
+      }
+      // Columns made in code.
+      const u8 = () => new UInt8Column();
+      expect(() => new JsonColumn([[name, u8()]])).toThrow(RangeError);
+      expect(() => new JsonColumn([], { skip: [name] })).toThrow(RangeError);
+      expect(() => new JsonColumn([], { skipRegexp: [name] })).toThrow(RangeError);
+      expect(() => new TupleColumn([u8()], [name])).toThrow(RangeError);
+      expect(() => new EnumColumn(8, [[name, 1]])).toThrow(RangeError);
+    }
+    for (const type of types("\u{1f600}")) expect(createColumn(type).type).toContain("\u{1f600}");
   });
 });

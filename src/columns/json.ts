@@ -7,15 +7,12 @@ import { NullableColumn } from "./nullable.js";
 import { decodeSharedValue, encodeSharedValue, objectFromPaths } from "./shared-variant.js";
 import { sharedValueWriter } from "./shared-write.js";
 import { StringColumn } from "./string.js";
-import { quote, quoteIdent, quoteJsonPath } from "./type-parser.js";
+import { checkText, quote, quoteIdent, quoteJsonPath } from "./type-parser.js";
 import { byName, VariantColumn, type VariantValue } from "./variant.js";
 
 /** Path names keep a leading byte order mark: `\uFEFFa` and `a` are two paths. */
 const pathDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const pathEncoder = new TextEncoder();
-
-/** UTF-8 has none: two such paths would be written as the same one. */
-const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
 
 /** The server's defaults, which it leaves out of a JSON type's name. */
 const DEFAULT_MAX_DYNAMIC_PATHS = 1024;
@@ -284,8 +281,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
       });
       for (const [path, v] of dynamicValues) {
         if (!this.dynamic.has(path)) {
-          if (UNPAIRED_SURROGATE.test(path))
-            throw new RangeError(`JSON path ${JSON.stringify(path)} has an unpaired surrogate`);
+          checkText(path, "JSON path");
           // The rows the column has may hold the path in their shared data.
           if (this.dynamic.size >= this.maxDynamicPaths || this.shared.keyColumn.length > 0) {
             shared ??= [];
