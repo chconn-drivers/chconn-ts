@@ -4,13 +4,16 @@ import type { Column } from "./column.js";
 import { DynamicColumn } from "./dynamic.js";
 import { MapColumn } from "./map.js";
 import { NullableColumn } from "./nullable.js";
-import { decodeSharedValue, objectFromPaths } from "./shared-variant.js";
+import { decodeSharedValue, encodeSharedValue, objectFromPaths } from "./shared-variant.js";
 import { StringColumn } from "./string.js";
 import { quote, quoteIdent, quoteJsonPath } from "./type-parser.js";
 import { byName, VariantColumn, type VariantValue } from "./variant.js";
 
 /** Path names keep a leading byte order mark: `\uFEFFa` and `a` are two paths. */
 const pathDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+/** UTF-8 has none: two such paths would be written as the same one. */
+const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
 
 /** The server's defaults, which it leaves out of a JSON type's name. */
 const DEFAULT_MAX_DYNAMIC_PATHS = 1024;
@@ -147,12 +150,13 @@ export function inferJsonValue(v: unknown): VariantValue {
 /**
  * JSON: an object per row, stored as typed paths (declared in the type, one column each), dynamic
  * paths (a Dynamic column each, listed in the serialization prefix) and shared data (paths beyond
- * max_dynamic_paths, read only). `at` returns a nested object with dotted paths as nested
+ * max_dynamic_paths). `at` returns a nested object with dotted paths as nested
  * objects (paths below a value as dotted keys, see `objectFromPaths`); NULL and absent paths are
  * left out. `append` flattens nested plain objects into
  * paths: a typed path takes the value as its column does, any other leaf goes to a dynamic path
- * typed by `inferJsonValue`, and null or undefined leaves the path absent (a typed path then gets
- * NULL or its type's default). Paths matching a SKIP are dropped; a SKIP REGEXP is matched as a
+ * typed by `inferJsonValue`, or, for a path new to a block that has max_dynamic_paths of them or
+ * any shared data, to shared data, and null or undefined leaves the path absent (a typed path then
+ * gets NULL or its type's default). Paths matching a SKIP are dropped; a SKIP REGEXP is matched as a
  * JavaScript RegExp (anywhere in the path), compiled on the first append that needs it. A path
  * given twice, or a leaf where a typed path continues (`{ a: 1 }` with typed `a.b`), is a
  * RangeError. Typed Variant and Dynamic paths read as bare values, like dynamic paths.
@@ -170,6 +174,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
   /** The bytes of the dynamic paths as the server sent them, which may not be valid UTF-8. */
   private pathBytes = new Map<string, Uint8Array>();
   private shared = new MapColumn(new StringColumn(), new StringColumn());
+  private readonly maxDynamicPaths: number;
   private rows = 0;
 
   constructor(typed: [path: string, column: Column<unknown>][] = [], params: JsonParams = {}) {
@@ -184,6 +189,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     // The server's canonical name: non-default settings, typed paths, SKIPs, SKIP REGEXPs.
     const parts: string[] = [];
     const { maxDynamicTypes, maxDynamicPaths } = params;
+    this.maxDynamicPaths = maxDynamicPaths ?? DEFAULT_MAX_DYNAMIC_PATHS;
     if (maxDynamicTypes !== undefined && maxDynamicTypes !== DEFAULT_MAX_DYNAMIC_TYPES)
       parts.push(`max_dynamic_types=${maxDynamicTypes}`);
     if (maxDynamicPaths !== undefined && maxDynamicPaths !== DEFAULT_MAX_DYNAMIC_PATHS)
@@ -253,6 +259,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     if (this.rows === 0) this.dynamic.clear();
     const rows = this.rows;
     const added: string[] = [];
+    let shared: [path: string, value: Uint8Array][] | undefined;
     try {
       this.typed.forEach((c, k) => {
         if (typedValues.has(k)) c.append(typedValues.get(k));
@@ -261,6 +268,14 @@ export class JsonColumn implements Column<Record<string, unknown>> {
       });
       for (const [path, v] of dynamicValues) {
         if (!this.dynamic.has(path)) {
+          if (UNPAIRED_SURROGATE.test(path))
+            throw new RangeError(`JSON path ${JSON.stringify(path)} has an unpaired surrogate`);
+          // The rows the column has may hold the path in their shared data.
+          if (this.dynamic.size >= this.maxDynamicPaths || this.shared.keyColumn.length > 0) {
+            shared ??= [];
+            shared.push([path, encodeSharedValue(v)]);
+            continue;
+          }
           const d = new DynamicColumn();
           for (let i = 0; i < rows; i++) d.appendDefault();
           this.dynamic.set(path, d);
@@ -269,7 +284,15 @@ export class JsonColumn implements Column<Record<string, unknown>> {
         this.dynamic.get(path)?.append(v);
       }
       for (const [path, d] of this.dynamic) if (!dynamicValues.has(path)) d.appendDefault();
-      this.shared.appendDefault();
+      if (shared !== undefined) {
+        // The server looks a path up by binary search.
+        shared.sort((a, b) => byName(a[0], b[0]));
+        for (const [path, v] of shared) {
+          this.shared.keyColumn.append(path);
+          (this.shared.valueColumn as StringColumn).appendBytes(v);
+        }
+      }
+      this.shared.appendDefault(); // ends the row
       this.rows++;
     } catch (e) {
       for (const p of added) this.dynamic.delete(p);
@@ -333,7 +356,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     }
     for (const c of this.typed) if (c.length > length) c.truncate(length);
     for (const c of this.dynamic.values()) if (c.length > length) c.truncate(length);
-    if (this.shared.length > length) this.shared.truncate(length);
+    this.shared.truncate(length);
     this.rows = length;
   }
 

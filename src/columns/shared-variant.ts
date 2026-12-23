@@ -34,6 +34,7 @@ const SIMPLE = new Map<number, string>([
   [0x31, "BFloat16"],
   [0x32, "Time"],
 ]);
+const SIMPLE_TAGS = new Map([...SIMPLE].map(([tag, name]) => [name, tag]));
 const DECIMAL_BITS = [0x19, 0x1a, 0x1b, 0x1c];
 const INTERVAL_KINDS = [
   "Nanosecond",
@@ -80,12 +81,12 @@ function readJsonType(r: ByteReader, depth: number): TypeNode {
   if (maxPaths !== 1024) args.push(setting("max_dynamic_paths", maxPaths));
   // As the server names it: typed paths, SKIPs and SKIP REGEXPs each sorted, without repeats.
   const typed: [string, TypeNode][] = [];
-  for (let n = r.uvarint(); n > 0; n--) typed.push([r.stringWithBom(), readType(r, depth + 1)]);
+  for (let n = r.uvarint(); n > 0; n--) typed.push([r.string(), readType(r, depth + 1)]);
   typed.sort((a, b) => byName(a[0], b[0]));
   for (const [name, t] of typed) args.push({ kind: "named", name, node: t });
   for (const regexp of [false, true]) {
     const values = new Set<string>();
-    for (let n = r.uvarint(); n > 0; n--) values.add(r.stringWithBom());
+    for (let n = r.uvarint(); n > 0; n--) values.add(r.string());
     for (const value of [...values].sort(byName)) args.push({ kind: "skip", regexp, value });
   }
   return node("JSON", args);
@@ -344,7 +345,7 @@ function readValue(t: TypeNode, r: ByteReader, b: Budget, depth: number): unknow
       const typed = jsonTyped(t);
       const leaves: [string, unknown][] = [];
       for (let n = r.uvarint(); n > 0; n--) {
-        const path = r.stringWithBom();
+        const path = r.string();
         const tn = typed.get(path);
         const v =
           tn === undefined
@@ -363,7 +364,7 @@ function readValue(t: TypeNode, r: ByteReader, b: Budget, depth: number): unknow
       return { type: formatType(v), value: readValue(v, r, b, depth + 1) } satisfies VariantValue;
     }
   }
-  const col = scratchOf(t);
+  const col = scratchOf(formatType(t));
   col.decode(r, 1);
   let value = col.at(0);
   if (value instanceof Uint8Array) value = value.slice();
@@ -379,8 +380,7 @@ function jsonTyped(t: TypeNode): Map<string, TypeNode> {
 }
 
 /** The scratch column of a type whose one binary value is laid out as one row of its Native column. */
-function scratchOf(t: TypeNode): Column<unknown> {
-  const type = formatType(t);
+function scratchOf(type: string): Column<unknown> {
   let col = scratch.get(type);
   if (col === undefined) {
     if (scratch.size >= SCRATCH_MAX) scratch.clear();
@@ -416,7 +416,7 @@ const u64 = (w: ByteWriter, n: number): void => w.u64(BigInt(n));
 /** A type whose binary value is one Native row: the value's own bytes. */
 function scalar(t: TypeNode): Gather {
   const rows: Uint8Array[] = [];
-  const col = scratchOf(t);
+  const col = scratchOf(formatType(t));
   let width: number | undefined;
   return {
     width() {
@@ -763,7 +763,7 @@ function json(t: TypeNode, depth: number, b: Budget): Gather {
     add(r, b) {
       const seen = new Set<string>();
       for (let n = r.uvarint(); n > 0; n--) {
-        const path = r.stringWithBom();
+        const path = r.string();
         seen.add(path);
         let g = typed.get(path) ?? dynamicPaths.get(path);
         if (g === undefined) {
@@ -827,6 +827,48 @@ export function sharedValueColumn(b: Uint8Array): Column<unknown> | null {
     col.decode(native, 1);
     return col;
   });
+}
+
+/**
+ * @internal The bytes decodeSharedValue reads. Only for the types `inferJsonValue` gives; any other
+ * is an UnsupportedTypeError.
+ */
+export function encodeSharedValue({ type, value }: VariantValue): Uint8Array {
+  const w = new ByteWriter();
+  writeType(w, type, 1);
+  writeValue(w, type, value);
+  return w.finish();
+}
+
+function writeType(w: ByteWriter, type: string, depth: number): void {
+  if (depth > MAX_TYPE_DEPTH) throw new RangeError(`type nesting deeper than ${MAX_TYPE_DEPTH}`);
+  if (type.startsWith("Array(")) {
+    w.u8(0x1e);
+    writeType(w, type.slice(6, -1), depth + 1);
+  } else if (type === "DateTime64(3)") {
+    w.u8(0x13);
+    w.u8(3);
+  } else {
+    const tag = SIMPLE_TAGS.get(type);
+    if (tag === undefined) throw new UnsupportedTypeError(type);
+    w.u8(tag);
+  }
+}
+
+function writeValue(w: ByteWriter, type: string, value: unknown): void {
+  if (type.startsWith("Array(")) {
+    const inner = type.slice(6, -1);
+    w.uvarint((value as unknown[]).length);
+    for (const v of value as unknown[]) writeValue(w, inner, v);
+    return;
+  }
+  const col = scratchOf(type);
+  try {
+    col.append(value);
+    col.encode(w);
+  } finally {
+    col.reset();
+  }
 }
 
 function truncated<T>(read: () => T): T {

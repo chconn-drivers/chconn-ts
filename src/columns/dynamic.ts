@@ -109,7 +109,7 @@ export class DynamicColumn implements Column<VariantValue | null> {
       }
       if (version === V1) r.uvarint(); // max types
       const names: string[] = [];
-      for (let n = r.uvarint(); n > 0; n--) names.push(r.stringWithBom());
+      for (let n = r.uvarint(); n > 0; n--) names.push(r.string());
       const shared = new SharedVariantColumn();
       const v = new VariantColumn(
         [...names.map((t) => createColumn(t)), shared],

@@ -268,7 +268,7 @@ describe("StringColumn.at decodes as TextDecoder does", () => {
 
   test.each(cases)("%s", (_name, bytes) => {
     const b = Uint8Array.from(bytes);
-    const expected = new TextDecoder().decode(b);
+    const expected = new TextDecoder("utf-8", { ignoreBOM: true }).decode(b);
     // As the first row, and after another row, so the row does not start at offset 0.
     const col = new StringColumn();
     col.appendBytes(b);
@@ -542,7 +542,7 @@ describe("StringColumn.decode in one pass", () => {
 });
 
 describe("StringColumn.at after decode matches TextDecoder per row", () => {
-  const td = new TextDecoder();
+  const td = new TextDecoder("utf-8", { ignoreBOM: true });
 
   function decoded(rows: Uint8Array[]): StringColumn {
     const col = new StringColumn();
@@ -599,7 +599,7 @@ describe("StringColumn.at after decode matches TextDecoder per row", () => {
     expectDecoded(Array.from({ length: 600 }, (_, i) => s(`${"q".repeat(i % 30)}${i}`)));
   });
 
-  test("a byte order mark at the start of a row is dropped, elsewhere kept", () => {
+  test("a byte order mark is kept, at the start of a row too", () => {
     expectDecoded([s("a"), b(0xef, 0xbb, 0xbf, 0x61), s("é"), b(0x61, 0xef, 0xbb, 0xbf), s("x")]);
     expectDecoded([b(0xef, 0xbb, 0xbf), s("é")]);
   });
@@ -645,8 +645,7 @@ describe("StringColumn.at after decode matches TextDecoder per row", () => {
   });
 
   test("any column length and buffer alignment, with one non-ASCII row anywhere or none", () => {
-    // A byte order mark, kept by a whole-column decode but dropped from a row decoded alone, so
-    // a column misread as ASCII gives a different row; and "é", which shifts the later rows.
+    // A byte order mark and "é", which shift the later rows of a column misread as ASCII.
     const specials = [b(0xef, 0xbb, 0xbf), b(0xc3, 0xa9), b(0x61, 0xef, 0xbb, 0xbf)];
     for (let n = 0; n <= 9; n++) {
       // ASCII rows of 0 to 3 bytes, so the column ends at every offset modulo 4.

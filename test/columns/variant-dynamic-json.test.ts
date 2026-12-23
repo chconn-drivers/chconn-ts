@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Column } from "../../src/columns/column.js";
 import { DynamicColumn } from "../../src/columns/dynamic.js";
 import { createColumn } from "../../src/columns/factory.js";
@@ -7,6 +7,7 @@ import { inferJsonValue, JsonColumn } from "../../src/columns/json.js";
 import { Int64Column, UInt8Column } from "../../src/columns/numeric.js";
 import {
   decodeSharedValue,
+  encodeSharedValue,
   objectFromPaths,
   sharedScratchSize,
   sharedValueColumn,
@@ -502,6 +503,184 @@ describe("JsonColumn", () => {
     expect(typed.length).toBe(0);
   });
 
+  it("encodes shared data values in the server's binary encoding", () => {
+    // The integration tests compare such values with the server's own bytes.
+    for (const [value, hex] of [
+      [-5, "0afbffffffffffffff"],
+      [1n << 63n, "040000000000000080"],
+      [-2.25, "0e00000000000002c0"],
+      [true, "2d01"],
+      ["hello", "150568656c6c6f"],
+      [new Date(1), "13030100000000000000"],
+      [[], "1e1500"],
+      [[["a"], []], "1e1e150201016100"],
+    ] as const) {
+      const v = inferJsonValue(value);
+      const b = encodeSharedValue(v);
+      expect(Buffer.from(b).toString("hex")).toBe(hex);
+      expect(decodeSharedValue(b)).toEqual(v);
+    }
+    expect(() => encodeSharedValue({ type: "Decimal(9, 2)", value: "1" })).toThrow(
+      UnsupportedTypeError,
+    );
+  });
+
+  it("puts the paths past max_dynamic_paths in shared data, sorted by their bytes", () => {
+    const c = createColumn("JSON(max_dynamic_paths=2, t UInt8)") as JsonColumn;
+    const rows = [
+      { t: 1, z: 1n, y: "a", "\u{1f600}": 1n, "\uffee": 2n, b: { c: [1n] } },
+      { t: 2, b: { c: "x" }, a: true },
+      { t: 3, y: "b" },
+      { t: 0 },
+    ];
+    for (const r of rows) c.append(r);
+    expect([...c.dynamicColumns.keys()]).toEqual(["z", "y"]);
+    expect([...c.sharedData.at(0).keys()]).toEqual(["b.c", "\uffee", "\u{1f600}"]);
+    expect([...c.sharedData.at(1).keys()]).toEqual(["a", "b.c"]);
+    expect(all(c)).toEqual(rows);
+    expect(all(roundTrip(c).out)).toEqual(rows);
+    // The next block's paths start over.
+    c.reset();
+    c.append({ a: 1n, z: 2n, y: 3n });
+    expect([...c.dynamicColumns.keys()]).toEqual(["a", "z"]);
+    expect(all(roundTrip(c).out)).toEqual([{ t: 0, a: 1n, z: 2n, y: 3n }]);
+  });
+
+  it("has 1024 dynamic paths when the type does not say", () => {
+    const c = new JsonColumn();
+    const row = Object.fromEntries(Array.from({ length: 1030 }, (_, i) => [`p${i}`, BigInt(i)]));
+    c.append(row);
+    expect(c.dynamicColumns.size).toBe(1024);
+    expect(c.sharedData.at(0).size).toBe(6);
+    expect(c.at(0)).toEqual(row);
+  });
+
+  it("keeps shared data as it was when an append fails or an outer column rolls back", () => {
+    const c = createColumn("Array(JSON(max_dynamic_paths=1))");
+    c.append([{ a: 1n, b: 2n }]);
+    const before = roundTrip(c).bytes;
+    expect(() => c.append([{ a: 3n, b: 4n, c: 5n }, { b: Symbol("x") }])).toThrow(RangeError);
+    expect(roundTrip(c).bytes).toEqual(before);
+    c.append([{ c: 6n }]);
+    expect(all(roundTrip(c).out)).toEqual([[{ a: 1n, b: 2n }], [{ c: 6n }]]);
+  });
+
+  it("appends to a read block, leaving the paths of its shared data there", () => {
+    const type = "JSON(max_dynamic_paths=1)";
+    const source = createColumn(type);
+    source.append({ a: 1n, b: "x" });
+    source.append({});
+    const first = roundTrip(source).out as JsonColumn;
+    // A server block may have fewer dynamic paths than the type allows, next to shared data.
+    const w = new ByteWriter();
+    w.bytes(new Uint8Array([...u64(0), 0, 0, ...u64(1), 1, 0x62, 3, 0x15, 1, 0x78]));
+    const c = createColumn(type) as JsonColumn;
+    const r = new ByteReader(w.finish().slice());
+    c.readPrefix(r);
+    c.decode(r, 1);
+    const keys = vi.spyOn(StringColumn.prototype, "bytesAt");
+    for (const col of [first, c]) {
+      col.append({ b: "y", d: 2n });
+      // No scan of the shared paths: a new path goes there while there are any.
+      expect(keys).not.toHaveBeenCalled();
+      expect([...col.dynamicColumns.keys()]).toEqual(col === c ? [] : ["a"]);
+    }
+    keys.mockRestore();
+    for (const col of [first, c]) {
+      expect(all(roundTrip(col).out)).toEqual(all(col));
+    }
+    expect(all(first)).toEqual([{ a: 1n, b: "x" }, {}, { b: "y", d: 2n }]);
+    expect(all(c)).toEqual([{ b: "x" }, { b: "y", d: 2n }]);
+  });
+
+  it("keeps nothing of a row refused half-way in the rows after it", () => {
+    const bad = Symbol("bad");
+    for (const [type, good, half] of [
+      ["Array(Int64)", [7n], [1n, 2n, bad]],
+      ["Array(Array(Int64))", [[7n], []], [[1n], [2n], [3n, bad]]],
+      ["Array(Nullable(Int64))", [null, 5n], [1n, null, bad]],
+      ["Array(LowCardinality(String))", ["g"], ["a", "b", bad]],
+      [
+        "Array(Tuple(Int64, String))",
+        [[7n, "g"]],
+        [
+          [1n, "a"],
+          [2n, "b"],
+          [3n, bad],
+        ],
+      ],
+      [
+        "Map(String, Array(Int64))",
+        new Map([["g", [7n]]]),
+        new Map<string, unknown>([
+          ["a", [1n]],
+          ["b", [2n]],
+          ["c", [3n, bad]],
+        ]),
+      ],
+      ["Tuple(Array(Int64), Int64)", [[7n], 8n], [[1n, 2n], bad]],
+      [
+        "Variant(Tuple(Int64, Int64), UInt8)",
+        { type: "Tuple(Int64, Int64)", value: [7n, 8n] },
+        { type: "Tuple(Int64, Int64)", value: [1n, bad] },
+      ],
+      [
+        "Dynamic",
+        { type: "Array(Int64)", value: [7n] },
+        { type: "Array(Int64)", value: [1n, 2n, bad] },
+      ],
+    ] as [string, unknown, unknown][]) {
+      const full = `JSON(max_dynamic_paths=1, a Int64, m ${type}, z Int64)`;
+      const row = (m: unknown) => ({ a: 1n, m, z: 2n, d: "s", e: [4n] });
+      const c = createColumn(full);
+      const want = createColumn(full);
+      for (let i = 0; i < 2; i++) {
+        expect(() => c.append(row(half)), type).toThrow();
+        c.append(row(good));
+        want.append(row(good));
+      }
+      expect(all(roundTrip(c).out), type).toEqual(all(want));
+    }
+    // A path bound for shared data.
+    const c = createColumn("JSON(max_dynamic_paths=0)");
+    c.append({ a: [1n] });
+    expect(() => c.append({ b: [6n], a: [1n, 2n, bad] })).toThrow(RangeError);
+    c.append({ a: [3n], b: [4n] });
+    expect(all(roundTrip(c).out)).toEqual([{ a: [1n] }, { a: [3n], b: [4n] }]);
+  });
+
+  it("refuses a path with an unpaired surrogate, which UTF-8 cannot hold", () => {
+    for (const type of ["JSON", "JSON(max_dynamic_paths=0)"]) {
+      const c = createColumn(type) as JsonColumn;
+      c.append({ "\u{1f600}": 1n });
+      for (const path of ["\uD800", "a\uDC00", "\uDE00\uD83D"]) {
+        expect(() => c.append({ b: 1n, [path]: 2n }), type).toThrow(/surrogate/);
+        expect(() => c.append({ o: { [path]: 2n } }), type).toThrow(/surrogate/);
+      }
+      c.append({ "\uFFFD": 3n, "\uE000": 2n });
+      expect(all(roundTrip(c).out)).toEqual([{ "\u{1f600}": 1n }, { "\uE000": 2n, "\uFFFD": 3n }]);
+    }
+  });
+
+  it("refuses an array nested deeper than it reads, wherever the path goes", () => {
+    const nested = (depth: number): unknown => {
+      let v: unknown = 1n;
+      for (let i = 0; i < depth; i++) v = [v];
+      return v;
+    };
+    for (const type of ["JSON", "JSON(max_dynamic_paths=0)"]) {
+      const c = createColumn(type);
+      c.append({ a: nested(63) });
+      expect(() => c.append({ a: nested(64) }), type).toThrow(RangeError);
+      expect(all(roundTrip(c).out), type).toEqual([{ a: nested(63) }]);
+    }
+  });
+
+  it("refuses a Tuple with names on some elements only", () => {
+    expect(() => createColumn("Tuple(a UInt8, String)")).toThrow();
+    expect(() => createColumn("JSON(t Tuple(UInt8, a String))")).toThrow();
+  });
+
   it("returns typed Variant and Dynamic paths as bare values, as dynamic paths are", () => {
     const c = createColumn("JSON(v Variant(String, UInt8), d Dynamic)");
     c.append({ v: { type: "UInt8", value: 3 }, d: { type: "String", value: "s" } });
@@ -709,6 +888,21 @@ describe("Variant, Dynamic and JSON edge cases", () => {
     const c = new JsonColumn();
     c.append({ "﻿a": 1, a: 2 });
     expect(roundTrip(c).out.at(0)).toEqual({ "﻿a": 1n, a: 2n });
+  });
+
+  it("keeps a leading byte order mark in values and Enum names", () => {
+    const text = "\uFEFFa";
+    for (const type of ["JSON", "JSON(max_dynamic_paths=0)", "JSON(s String)"]) {
+      const c = createColumn(type);
+      c.append({ s: text, l: [text, "\uFEFF"] });
+      expect(all(roundTrip(c).out), type).toEqual([{ s: text, l: [text, "\uFEFF"] }]);
+    }
+    const lc = createColumn("LowCardinality(String)");
+    for (const v of [text, "a"]) lc.append(v);
+    expect(all(roundTrip(lc).out)).toEqual([text, "a"]);
+    const name = [...Buffer.from(text)];
+    const e = new Uint8Array([0x17, 2, name.length, ...name, 1, 1, 0x61, 2, 1]);
+    expect(decodeSharedValue(e)).toEqual({ type: `Enum8('${text}' = 1, 'a' = 2)`, value: text });
   });
 
   it("orders variants and JSON paths by UTF-8 bytes, as the server does", () => {
