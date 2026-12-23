@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createColumn } from "../../src/columns/factory.js";
+import type { LowCardinalityColumn } from "../../src/columns/low-cardinality.js";
+import { ByteReader, ByteWriter } from "../../src/internal/bytes.js";
 
 /** Values the TypeScript types refuse, but that a JSON path or a `VariantValue` lets through. */
 const WRONG: [type: string, valid: unknown, wrong: unknown[]][] = [
@@ -77,5 +79,34 @@ describe("a value of another JavaScript type", () => {
       expect(() => json.append({ p: v }), String(v)).toThrow(RangeError);
       expect(json.length).toBe(1);
     }
+  });
+});
+
+describe("a value that would be stored as another", () => {
+  it.each(["Float32", "Float64", "BFloat16", "Nullable(Float64)"])(
+    "LowCardinality(%s) keeps -0 and 0",
+    (type) => {
+      const c = createColumn(`LowCardinality(${type})`) as LowCardinalityColumn<number, boolean>;
+      const values = [0, -0, 1, -0, 0];
+      for (const v of values) c.append(v);
+      const w = new ByteWriter();
+      c.writePrefix(w);
+      c.encode(w);
+      const r = new ByteReader(w.finish().slice());
+      const read = createColumn(c.type) as typeof c;
+      read.readPrefix(r);
+      read.decode(r, values.length);
+      const keys = read.dictionary.length;
+      for (const v of values) read.append(v);
+      expect(read.dictionary.length).toBe(keys);
+      for (const [i, v] of [...values, ...values].entries()) expect(read.at(i)).toBe(v);
+    },
+  );
+
+  it("LowCardinality(Int32) has one key for 0 and -0", () => {
+    const c = createColumn("LowCardinality(Int32)") as LowCardinalityColumn<number>;
+    c.append(0);
+    c.append(-0);
+    expect(c.dictionary.length).toBe(1);
   });
 });

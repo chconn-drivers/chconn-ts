@@ -10,6 +10,9 @@ const HAS_ADDITIONAL_KEYS = 1 << 9;
 const WRITE_FLAGS = HAS_ADDITIONAL_KEYS | (1 << 10);
 const INDEX_BYTES = [1, 2, 4, 8] as const;
 
+/** The key of -0 in a column of floats: a Map takes it for 0. */
+const NEGATIVE_ZERO = Symbol("-0");
+
 /** Map key for deduplicating dictionary values. */
 function dedupeKey(v: unknown, type: string): string | number | bigint | boolean {
   switch (typeof v) {
@@ -42,6 +45,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   readonly type: string;
   readonly dictionary: Column<T>;
   private readonly nullable: boolean;
+  private readonly floats: boolean;
   private idx = new Uint32Array(0);
   private len = 0;
   private keys = new Map<unknown, number>();
@@ -61,6 +65,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   constructor(dictionary: Column<T>, nullable?: N) {
     this.dictionary = dictionary;
     this.nullable = nullable === true;
+    this.floats = /^B?Float/.test(dictionary.type);
     this.type = this.nullable
       ? `LowCardinality(Nullable(${dictionary.type}))`
       : `LowCardinality(${dictionary.type})`;
@@ -113,7 +118,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.ensureKeys();
     const n = this.dictionary.length;
     this.dictionary.appendDefault();
-    const key = dedupeKey(this.dictionary.at(n), this.type);
+    const key = this.keyOf(this.dictionary.at(n));
     const existing = this.keys.get(key);
     if (existing === undefined) {
       this.keys.set(key, n);
@@ -135,7 +140,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     while (keep > this.firstAdded && (this.addedAt[keep - 1] as number) >= length) keep--;
     if (keep === this.dictionary.length) return;
     for (let k = keep; k < this.dictionary.length; k++)
-      this.keys.delete(dedupeKey(this.dictionary.at(k), this.type));
+      this.keys.delete(this.keyOf(this.dictionary.at(k)));
     this.dictionary.truncate(keep);
     this.decoded.length = Math.min(this.decoded.length, keep);
   }
@@ -254,11 +259,16 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.firstAdded = this.dictionary.length;
   }
 
+  private keyOf(value: unknown): unknown {
+    if (value === 0 && this.floats && Object.is(value, -0)) return NEGATIVE_ZERO;
+    return dedupeKey(value, this.type);
+  }
+
   private ensureKeys(): void {
     if (this.keysValid) return;
     this.keys.clear();
     for (let k = this.nullable ? 1 : 0; k < this.dictionary.length; k++) {
-      const key = dedupeKey(this.dictionary.at(k), this.type);
+      const key = this.keyOf(this.dictionary.at(k));
       if (!this.keys.has(key)) this.keys.set(key, k);
     }
     this.keysValid = true;
@@ -267,7 +277,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   /** Dictionary key for `value`, adding it (in first-appearance order) if new. */
   private keyFor(value: T): number {
     this.ensureKeys();
-    const key = dedupeKey(value, this.type);
+    const key = this.keyOf(value);
     const existing = this.keys.get(key);
     if (existing !== undefined) return existing;
     const k = this.dictionary.length;
