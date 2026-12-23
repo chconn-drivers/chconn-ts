@@ -9,14 +9,17 @@ const DATE_MAX = day(2149, 5, 6);
 const DATE32_MIN = day(1900, 0, 1);
 const DATE32_MAX = day(2299, 11, 31);
 
-function msOf(value: Date): number {
+function msOf(value: Date, type: string): number {
+  if (typeof value?.getTime !== "function") {
+    throw new RangeError(`${String(value)} is not a valid ${type}`);
+  }
   const ms = value.getTime();
   if (Number.isNaN(ms)) throw new RangeError("invalid Date");
   return ms;
 }
 
 function dayOf(value: Date, min: number, max: number, type: string): number {
-  const days = Math.floor(msOf(value) / MS_PER_DAY);
+  const days = Math.floor(msOf(value, type) / MS_PER_DAY);
   if (days < min || days > max) {
     throw new RangeError(`${value.toISOString()} out of range for ${type}`);
   }
@@ -64,7 +67,7 @@ export class DateTimeColumn extends FixedColumn<Uint32Array, Date> {
   }
 
   protected override put(i: number, value: Date): void {
-    const s = Math.floor(msOf(value) / 1000);
+    const s = Math.floor(msOf(value, this.type) / 1000);
     if (s < 0 || s > 0xffffffff) {
       throw new RangeError(`${value.toISOString()} out of range for ${this.type}`);
     }
@@ -110,7 +113,7 @@ export class DateTime64Column extends FixedColumn<BigInt64Array, Date> {
   }
 
   protected override put(i: number, value: Date): void {
-    const ms = BigInt(msOf(value));
+    const ms = BigInt(msOf(value, this.type));
     const ticks = this.down ? floorDiv(ms, this.scale) : ms * this.scale;
     if (ticks < I64_MIN || ticks > I64_MAX) {
       throw new RangeError(`${value.toISOString()} out of range for ${this.type}`);

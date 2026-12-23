@@ -121,6 +121,7 @@ export class StringColumn implements Column<string> {
   }
 
   append(value: string): void {
+    if (typeof value !== "string") throw new RangeError(`${String(value)} is not a valid String`);
     if (this.wire) this.own();
     const start = this.size();
     const n = value.length;
@@ -396,6 +397,9 @@ export class FixedStringColumn extends FixedStorage<Uint8Array, Uint8Array> {
   }
 
   override append(value: Uint8Array): void {
+    if (!(value instanceof Uint8Array)) {
+      throw new RangeError(`${this.type} expects a Uint8Array, got ${typeof value}`);
+    }
     if (value.length !== this.n) {
       throw new RangeError(`expected ${this.n} bytes, got ${value.length}`);
     }

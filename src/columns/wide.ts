@@ -30,6 +30,9 @@ class WideColumn extends FixedStorage<Uint8Array, bigint> {
   }
 
   protected override put(i: number, value: bigint): void {
+    if (typeof value !== "bigint") {
+      throw new RangeError(`${String(value)} is not a valid ${this.type}`);
+    }
     if (value < this.min || value > this.max) {
       throw new RangeError(`${value} out of range for ${this.type}`);
     }

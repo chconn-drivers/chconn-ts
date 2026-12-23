@@ -205,13 +205,22 @@ export class UInt32Column extends IntColumn<Uint32Array> {
   }
 }
 
-export class Float32Column extends FixedColumn<Float32Array> {
+/** Float column that rejects a value that is not a number, which a typed array would convert. */
+class FloatColumn<A extends Float32Array | Float64Array> extends FixedColumn<A> {
+  protected override store(value: number): number {
+    if (typeof value !== "number")
+      throw new RangeError(`${String(value)} is not a valid ${this.type}`);
+    return value;
+  }
+}
+
+export class Float32Column extends FloatColumn<Float32Array> {
   constructor() {
     super(Float32Array, "Float32");
   }
 }
 
-export class Float64Column extends FixedColumn<Float64Array> {
+export class Float64Column extends FloatColumn<Float64Array> {
   constructor() {
     super(Float64Array, "Float64");
   }
