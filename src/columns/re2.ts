@@ -16,7 +16,7 @@ interface Flags {
 }
 
 const MAX_CODE_POINT = 0x10ffff;
-/** The most repeats RE2 takes. */
+/** The most repeats RE2 takes, those of nested groups multiplied. */
 const MAX_REPEAT = 1000;
 
 const DIGIT: Ranges = [[0x30, 0x39]];
@@ -66,8 +66,9 @@ const CONTROL: Record<string, number> = { a: 7, f: 12, t: 9, n: 10, r: 13, v: 11
 const START = "(?:^)";
 // Not `$`: V8 does not match /[^\n]$/u in "\u{1f600}".
 const END = "(?:(?![^]))";
-const LINE_START = "(?:(?<![^\\n]))";
-const LINE_END = "(?:(?![^\\n]))";
+// Not `(?<![^\n])`: V8 matches it between the two halves of a character past U+FFFF.
+const LINE_START = "(?:^|(?<=\\n))";
+const LINE_END = `(?:(?=\\n)|${END})`;
 // RE2's word characters are ASCII ones, as JavaScript's are without the i flag.
 const WORD_BOUNDARY = "(?:\\b)";
 
@@ -93,6 +94,8 @@ const classOf = (set: Ranges): string => {
 
 class Translator {
   private pos = 0;
+  /** The most repeats that groups in each other make in what `alternatives` read last. */
+  private repeats = 1;
 
   constructor(private readonly src: string) {}
 
@@ -128,16 +131,24 @@ class Translator {
     let out = "";
     /** What a repeat would apply to, not yet in `out`. */
     let atom: string | undefined;
-    const push = (next?: string): void => {
+    /** `repeats` of the atom, and the most of any before it. */
+    let atomRepeats = 1;
+    let most = 1;
+    const push = (next?: string, repeats = 1): void => {
       out += atom ?? "";
       atom = next;
+      atomRepeats = repeats;
+      most = Math.max(most, repeats);
     };
     while (this.pos < this.src.length && this.src[this.pos] !== ")") {
       const repeat = this.repeat();
       if (repeat !== undefined) {
         // RE2 refuses a repeat of nothing and `a**`.
         if (atom === undefined) this.fail("a repeat of nothing");
-        out += atom + repeat;
+        const repeats = atomRepeats * repeat.count;
+        if (repeats > MAX_REPEAT) this.fail("a repeat RE2 refuses");
+        most = Math.max(most, repeats);
+        out += atom + repeat.text;
         atom = undefined;
         continue;
       }
@@ -146,7 +157,7 @@ class Translator {
         out += "|";
       } else if (this.take(/\(/y)) {
         const inner = this.group(flags);
-        if (typeof inner === "string") push(inner);
+        if (typeof inner === "string") push(inner, this.repeats);
         else {
           push();
           flags = inner;
@@ -167,18 +178,24 @@ class Translator {
       }
     }
     push();
+    this.repeats = most;
     return out;
   }
 
-  /** A repeat as JavaScript writes it; undefined where there is none (`{` may be itself). */
-  private repeat(): string | undefined {
+  /**
+   * A repeat as JavaScript writes it, and the count it has for RE2's limit; undefined where there
+   * is none (`{` may be itself).
+   */
+  private repeat(): { text: string; count: number } | undefined {
     const m = this.take(/(?:[*+?]|\{(0|[1-9]\d*)(?:(,)(0|[1-9]\d*)?)?\})\??/y);
     if (m === null) return undefined;
     const [text, min, comma, max] = m;
-    if (min === undefined) return text.charAt(0);
+    if (min === undefined) return { text: text.charAt(0), count: 1 };
     if (Number(min) > MAX_REPEAT || Number(max ?? 0) > MAX_REPEAT || Number(max) < Number(min))
       this.fail("a repeat RE2 refuses");
-    return `{${min}${comma ?? ""}${max ?? ""}}`;
+    // RE2 counts `{0}` and `{0,}` as one.
+    const count = Number(max ?? min) || 1;
+    return { text: `{${min}${comma ?? ""}${max ?? ""}}`, count };
   }
 
   /** A group, or the flags that a `(?i)` leaves for the rest of the group it is in. */
