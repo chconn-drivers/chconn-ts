@@ -942,6 +942,19 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
     }
   });
 
+  it("gives an absent path of an Enum the server's default", async () => {
+    const conn = await open();
+    for (const e of [
+      "Enum8('ok' = 1)",
+      "Enum8('z' = 5, 'm' = 0, 'a' = -1)",
+      "Tuple(Enum16('b' = 300))",
+    ]) {
+      const type = `JSON(s ${e})`;
+      const got = await rows(conn, `SELECT CAST('{}' AS ${type})`);
+      expect([[col(type, [{}]).at(0)]], type).toEqual(got);
+    }
+  });
+
   it("throws DecodeError for the flattened and string serializations", async () => {
     // A decode error leaves the connection unusable: a fresh one for each query.
     const flat = { output_format_native_use_flattened_dynamic_and_json_serialization: 1 };

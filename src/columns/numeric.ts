@@ -69,7 +69,7 @@ export class FixedStorage<A extends TypedArray, T = number> implements Column<T>
     this.len++;
   }
 
-  /** @internal Zero bytes; not necessarily a valid value (e.g. Enum), Nullable masks it. */
+  /** @internal Zero bytes. */
   appendDefault(): void {
     if (!this.owned || (this.len + 1) * this.stride > this.data.length) {
       this.grow(this.len + 1);

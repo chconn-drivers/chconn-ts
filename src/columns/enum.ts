@@ -9,12 +9,14 @@ type EnumArray = Int8Array | Int16Array;
 export class EnumColumn extends FixedColumn<EnumArray, string> {
   private readonly byName = new Map<string, number>();
   private readonly byValue = new Map<number, string>();
+  private readonly first: number;
 
   constructor(bits: 8 | 16, entries: ReadonlyArray<[string, number]>) {
     // In the server's order, which a Variant sorts its members by.
     const sorted = entries.toSorted((a, b) => a[1] - b[1]);
     const type = `Enum${bits}(${sorted.map(([n, v]) => `${quote(n)} = ${v}`).join(", ")})`;
     super((bits === 8 ? Int8Array : Int16Array) as TypedArrayCtor<EnumArray>, type);
+    this.first = sorted[0]?.[1] ?? 0;
     const min = -(2 ** (bits - 1));
     const max = 2 ** (bits - 1) - 1;
     for (const [name, value] of entries) {
@@ -38,6 +40,12 @@ export class EnumColumn extends FixedColumn<EnumArray, string> {
     } else {
       super.append(value);
     }
+  }
+
+  /** @internal The entry of the lowest value, as on the server; 0 under a NULL. */
+  override appendDefault(masked = false): void {
+    super.appendDefault();
+    if (!masked) this.data[this.len - 1] = this.first;
   }
 
   protected override get(i: number): string {

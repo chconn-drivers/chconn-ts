@@ -207,3 +207,17 @@ describe("a value that would be stored as another", () => {
     expect([c.length, uuids.length]).toEqual([0, 0]);
   });
 });
+
+it("the default of an Enum is its lowest entry, as on the server", () => {
+  for (const [type, want] of [
+    ["Enum8('ok' = 1)", "ok"],
+    ["Enum8('z' = 5, 'm' = 0, 'a' = -1)", "a"],
+    ["Enum16('b' = 300, 'c' = 400)", "b"],
+    ["LowCardinality(Enum8('ok' = 1))", "ok"],
+  ] as const) {
+    const c = createColumn(`JSON(s ${type})`);
+    c.append({ s: want });
+    c.append({});
+    expect([c.at(0), c.at(1)], type).toEqual([{ s: want }, { s: want }]);
+  }
+});

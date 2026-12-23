@@ -22,6 +22,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 - A `LowCardinality` of floats keeps `-0` and `0` apart, as the server does: the second one of a block was stored as the first.
 - An array of `[key, value]` pairs for a `Map` that has a key twice is a RangeError: both were stored, and reading gave only the last.
 - A `Map` with two keys that its type stores as one (`1` and `1 + 2 ** -24` as `Float32`, two spellings of an `IPv6`) is a RangeError: reading gave only the last.
+- An absent typed path of an Enum in a `JSON` gets the entry of the lowest value, the server's default: it was written as 0, which the Enum may not have.
 - The type name of an `EnumColumn` lists its values by number, as the server does. In a `Variant` or `Dynamic` with two Enums written in another order, an insert over HTTP stored the values of one as the other's.
 - The names `all`, `distinct`, `from`, `null`, `select`, `table` and `values` of a Tuple element or a `JSON` path are in back quotes in a column's type, as the server writes them. `QueryResult.columns` has the types as the server sent them.
 - A `Dynamic` value of a type that server versions quote, and so order, differently (the names `from`, `select` and `values`, the `JSON` path `skip`) goes to the shared variant. A block whose types the server would order differently, as one read from another version can be, is a RangeError on insert.

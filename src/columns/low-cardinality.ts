@@ -279,7 +279,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.clearKeys();
     this.keysValid = true;
     // Key 0 is the null placeholder: the dictionary's default value.
-    if (this.nullable) this.dictionary.appendDefault();
+    if (this.nullable) this.dictionary.appendDefault(true);
     this.firstAdded = this.dictionary.length;
     this.addedKeys = [];
   }
