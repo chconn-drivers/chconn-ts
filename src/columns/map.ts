@@ -2,6 +2,15 @@ import type { ByteReader, ByteWriter } from "../internal/bytes.js";
 import { Offsets } from "./array.js";
 import type { Column } from "./column.js";
 
+/** Whether `v`, not a Map, gives [key, value] pairs: an array of them, or another iterable. */
+function isPairs(v: unknown): boolean {
+  if (Array.isArray(v)) return v.every((e) => Array.isArray(e) && e.length === 2);
+  return (
+    typeof (v as Iterable<unknown> | null)?.[Symbol.iterator] === "function" &&
+    typeof v !== "string"
+  );
+}
+
 /** Map(K, V): offsets, then the keys column, then the values column. */
 export class MapColumn<K, V> implements Column<Map<K, V>> {
   readonly type: string;
@@ -34,6 +43,9 @@ export class MapColumn<K, V> implements Column<Map<K, V>> {
   }
 
   append(value: Map<K, V>): void {
+    if (!(value instanceof Map) && !isPairs(value)) {
+      throw new RangeError(`${this.type} expects a Map`);
+    }
     const before = this.keyColumn.length;
     try {
       for (const [k, v] of value) {

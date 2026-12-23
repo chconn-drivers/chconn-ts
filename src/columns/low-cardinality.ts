@@ -10,7 +10,7 @@ const WRITE_FLAGS = HAS_ADDITIONAL_KEYS | (1 << 10);
 const INDEX_BYTES = [1, 2, 4, 8] as const;
 
 /** Map key for deduplicating dictionary values. */
-function dedupeKey(v: unknown): string | number | bigint | boolean {
+function dedupeKey(v: unknown, type: string): string | number | bigint | boolean {
   switch (typeof v) {
     case "string":
     case "number":
@@ -26,7 +26,7 @@ function dedupeKey(v: unknown): string | number | bigint | boolean {
     }
     return s;
   }
-  throw new TypeError("LowCardinality cannot deduplicate this value type");
+  throw new RangeError(`${String(v)} is not a valid ${type}`);
 }
 
 /** A row of a LowCardinality column: `T`, or `T | null` when nullable. */
@@ -103,7 +103,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.ensureKeys();
     const n = this.dictionary.length;
     this.dictionary.appendDefault();
-    const key = dedupeKey(this.dictionary.at(n));
+    const key = dedupeKey(this.dictionary.at(n), this.type);
     const existing = this.keys.get(key);
     if (existing === undefined) {
       this.keys.set(key, n);
@@ -238,7 +238,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     if (this.keysValid) return;
     this.keys.clear();
     for (let k = this.nullable ? 1 : 0; k < this.dictionary.length; k++) {
-      const key = dedupeKey(this.dictionary.at(k));
+      const key = dedupeKey(this.dictionary.at(k), this.type);
       if (!this.keys.has(key)) this.keys.set(key, k);
     }
     this.keysValid = true;
@@ -247,7 +247,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   /** Dictionary key for `value`, adding it (in first-appearance order) if new. */
   private keyFor(value: T): number {
     this.ensureKeys();
-    const key = dedupeKey(value);
+    const key = dedupeKey(value, this.type);
     const existing = this.keys.get(key);
     if (existing !== undefined) return existing;
     const k = this.dictionary.length;

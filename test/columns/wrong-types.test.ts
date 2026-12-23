@@ -15,7 +15,11 @@ const WRONG: [type: string, valid: unknown, wrong: unknown[]][] = [
   ["Date32", new Date(0), [true, 5, null, "2020-01-01"]],
   ["String", "a", [true, 5, null, undefined, { length: 1 }]],
   ["FixedString(2)", new Uint8Array(2), ["ab", [1, 2], [300, 1]]],
-  ["Array(String)", ["a"], ["ab"]],
+  ["Array(String)", ["a"], ["ab", 5, null, { a: 1 }]],
+  ["Map(String, String)", new Map([["a", "b"]]), [{ a: "b" }, 5, null, "ab", ["ab"], [["a"]]]],
+  ["IPv4", "1.2.3.4", [true, 5, null, {}]],
+  ["IPv6", "::1", [true, 5, null, {}]],
+  ["LowCardinality(String)", "a", [true, 5, undefined, {}]],
   ["Array(Nullable(Int64))", [1n, null], [[true, null]]],
   ["Array(Nullable(Int128))", [1n, null], [[true, null]]],
   ["Array(Nullable(Float64))", [1, null], [[true, null]]],
@@ -37,6 +41,23 @@ describe("a value of another JavaScript type", () => {
       expect(c.length).toBe(1);
     },
   );
+
+  it.each([
+    ["String", 5, "5 is not a valid String"],
+    ["Map(String, UInt8)", { a: 1 }, "Map(String, UInt8) expects a Map"],
+    ["Map(String, UInt8)", ["ab"], "Map(String, UInt8) expects a Map"],
+    ["Array(UInt8)", 5, "Array(UInt8) expects an array"],
+    ["IPv4", 5, "invalid IPv4 address: 5"],
+    ["LowCardinality(String)", {}, "[object Object] is not a valid LowCardinality(String)"],
+  ])("%s names the type for %j", (type, value, message) => {
+    expect(() => createColumn(type).append(value)).toThrow(message);
+  });
+
+  it("takes an array of [key, value] pairs for a Map", () => {
+    const c = createColumn("Map(String, UInt8)");
+    c.append([["a", 1]]);
+    expect(c.at(0)).toEqual(new Map([["a", 1]]));
+  });
 
   it.each(WRONG)("%s refuses it and keeps its rows", (type, valid, wrong) => {
     for (const v of wrong) {

@@ -115,8 +115,9 @@ export class ArrayColumn<T> implements Column<T[]> {
   }
 
   append(value: T[]): void {
-    // Its characters would be the elements.
-    if (typeof value === "string") throw new RangeError(`${this.type} expects an array`);
+    // A string's characters would be the elements.
+    if (typeof value === "string" || typeof value?.[Symbol.iterator] !== "function")
+      throw new RangeError(`${this.type} expects an array`);
     const before = this.inner.length;
     try {
       for (const v of value) this.inner.append(v);

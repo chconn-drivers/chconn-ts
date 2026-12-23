@@ -209,7 +209,7 @@ describe("LowCardinalityColumn", () => {
     n.append(1);
     // an unsupported dedupe key must throw without mutating
     const before = n.length;
-    expect(() => n.append({} as never)).toThrow(TypeError);
+    expect(() => n.append({} as never)).toThrow(RangeError);
     expect(n.length).toBe(before);
   });
 
