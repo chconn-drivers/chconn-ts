@@ -278,6 +278,13 @@ export function sortEnums(t: TypeNode): TypeNode {
   return { name: t.name, args };
 }
 
+/** @internal Whether the server lists the values of an Enum in the type string `type` otherwise. */
+export function hasUnsortedEnum(type: string): boolean {
+  if (!type.includes("Enum")) return false;
+  const t = parseType(type);
+  return formatType(sortEnums(t)) !== formatType(t);
+}
+
 /** The levels the geo types that are Arrays take, themselves included. */
 const GEO_LEVELS: Record<string, number> = {
   Ring: 2,

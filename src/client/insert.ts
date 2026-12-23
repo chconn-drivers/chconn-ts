@@ -1,5 +1,4 @@
 import type { Column } from "../columns/column.js";
-import { createColumn } from "../columns/factory.js";
 import { ProtocolError, StatementClosedError } from "../errors.js";
 import type { ServerMessage } from "../protocol/server-packets.js";
 import type { StatementChannel } from "./channel.js";
@@ -121,7 +120,7 @@ export class InsertStream implements AsyncDisposable {
       await s.cancel();
       throw err;
     }
-    s.buffer = opts.into ?? s.cols.map((c) => createColumn(c.type));
+    s.buffer = opts.into ?? header.block.columns;
     s.names = s.cols.map((c) => c.name);
     return s;
   }

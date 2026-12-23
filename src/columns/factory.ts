@@ -106,7 +106,10 @@ const COMPOSITE = new Set([
 ]);
 
 class Factory {
-  constructor(private readonly full: string) {}
+  constructor(
+    private readonly full: string,
+    private readonly sent: boolean,
+  ) {}
 
   private bad(node: TypeNode, why: string): never {
     throw new DecodeError(`invalid type ${node.name} in "${this.full}": ${why}`);
@@ -243,7 +246,10 @@ class Factory {
       }
       case "Variant":
         if (args.length === 0) this.bad(node, "expected at least 1 type");
-        return new VariantColumn(args.map((a) => this.build(this.inner(node, a), depth + 1)));
+        return new VariantColumn(
+          args.map((a) => this.build(this.inner(node, a), depth + 1)),
+          this.sent ? args.map((a) => formatType(this.inner(node, a))) : undefined,
+        );
       case "Dynamic":
         if (args.length > 1 || (args[0] && this.setting(node, args[0]) !== "max_types")) {
           this.bad(node, "expected no argument or max_types=N");
@@ -312,9 +318,18 @@ class Factory {
  * well-formed type outside the supported set throws UnsupportedTypeError.
  */
 export function createColumn(type: string): Column<unknown> {
+  return create(type, false);
+}
+
+/** @internal `createColumn` for the type of data to be read: keeps a Variant's order of types. */
+export function createSentColumn(type: string): Column<unknown> {
+  return create(type, true);
+}
+
+function create(type: string, sent: boolean): Column<unknown> {
   const node = parseType(type);
   try {
-    return new Factory(type).build(node, 1);
+    return new Factory(type, sent).build(node, 1);
   } catch (e) {
     if (e instanceof RangeError) {
       throw new DecodeError(`invalid type "${type}": ${e.message}`, { cause: e });

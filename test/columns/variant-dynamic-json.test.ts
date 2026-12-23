@@ -18,6 +18,7 @@ import { StringColumn } from "../../src/columns/string.js";
 import { formatType, parseType } from "../../src/columns/type-parser.js";
 import { VariantColumn, type VariantValue } from "../../src/columns/variant.js";
 import { DecodeError, UnsupportedTypeError } from "../../src/errors.js";
+import { decodeBlock, encodeBlock } from "../../src/format/block.js";
 import { NativeReader, NativeWriter } from "../../src/format/index.js";
 import { ByteReader, ByteWriter } from "../../src/internal/bytes.js";
 
@@ -1215,6 +1216,82 @@ describe("Variant, Dynamic and JSON edge cases", () => {
     j.append({ "\u{10000}": 1, "": 2 });
     const b = encoded(j);
     expect(b.indexOf(Buffer.from(""))).toBeLessThan(b.indexOf(Buffer.from("\u{10000}")));
+  });
+
+  describe("keeps the order of the types of data it reads", () => {
+    const block = (type: string, data: number[], rows: number): ByteReader =>
+      new ByteReader(new Uint8Array([1, rows, ...str("c"), ...str(type), ...data]));
+    const read = (r: ByteReader): Column<unknown> => {
+      const c = decodeBlock(r).columns[0] as Column<unknown>;
+      expect(r.remaining()).toBe(0);
+      return c;
+    };
+    const again = (c: Column<unknown>): Column<unknown> => {
+      const w = new ByteWriter();
+      encodeBlock(w, { c });
+      return read(new ByteReader(w.finish().slice()));
+    };
+    // chconn 0.1.0 named an Enum's values in the order it was given; a server sorts them, and the
+    // variants by the new names.
+    const [ea, eb] = ["Enum8('a' = 1, 'b' = -2)", "Enum8('b' = 1, 'a' = -2)"];
+    const [sa, sb] = ["Enum8('b' = -2, 'a' = 1)", "Enum8('a' = -2, 'b' = 1)"];
+    const rows = [{ type: sa, value: "a" }, null, { type: sb, value: "a" }];
+    // Row 0 is 1 of the first type, row 2 is -2 of the second.
+    const data = [0, 255, 1, 1, 0xfe];
+
+    it("Enums of a Variant in a block", () => {
+      const c = read(block(`Variant(${ea}, ${eb})`, [...u64(0), ...data], 3));
+      expect(all(c)).toEqual(rows);
+      expect(c.type).toBe(`Variant(${sb}, ${sa})`);
+      expect(all(again(c))).toEqual(rows);
+      expect(all(roundTrip(c).out)).toEqual(rows);
+      // The order was that of the one block.
+      const w = new ByteWriter();
+      encodeBlock(w, { c });
+      expect(all(decodeBlock(new ByteReader(w.finish()), [c]).columns[0] as typeof c)).toEqual(
+        rows,
+      );
+      // A column has one order: that of another block is refused, not swapped.
+      expect(() =>
+        decodeBlock(block(`Variant(${ea}, ${eb})`, [...u64(0), ...data], 3), [
+          createColumn(c.type),
+        ]),
+      ).toThrow(DecodeError);
+    });
+
+    it("Enums of a Dynamic", () => {
+      const prefix = [...u64(1), 2, 2, ...str(ea), ...str(eb), ...u64(0)];
+      const c = read(block("Dynamic", [...prefix, ...data], 3));
+      expect(all(c)).toEqual(rows);
+      expect((c as DynamicColumn).variant.variants.map((v) => v.type)).toEqual([
+        sb,
+        sa,
+        "SharedVariant",
+      ]);
+      expect(all(again(c))).toEqual(rows);
+    });
+
+    it("Enums of a Variant in a shared value", () => {
+      const e = (x: string, y: string): number[] => [0x17, 2, ...str(x), 1, ...str(y), 0xfe];
+      const type = [0x1e, 0x2a, 2, ...e("a", "b"), ...e("b", "a")];
+      const c = sharedValueColumn(new Uint8Array([...type, 3, 0, 1, 255, 1, 0xfe]));
+      expect(c?.at(0)).toEqual(rows);
+    });
+
+    // A server writes `table` in back quotes and sorts by that.
+    it("names a server sorts by its quotes", () => {
+      const [t, a] = ["Tuple(`table` UInt8)", "Tuple(a UInt8)"];
+      const rows = [
+        { type: "Tuple(table UInt8)", value: { table: 7 } },
+        { type: a, value: { a: 8 } },
+      ];
+      const c = read(block(`Array(Variant(${t}, ${a}))`, [...u64(0), ...u64(2), 0, 1, 7, 8], 1));
+      expect(c.at(0)).toEqual(rows);
+      expect(c.type).toBe(`Array(Variant(Tuple(table UInt8), ${a}))`);
+      expect(again(c).at(0)).toEqual(rows);
+      const prefix = [...u64(1), 2, 2, ...str(t), ...str(a), ...u64(0)];
+      expect(all(read(block("Dynamic", [...prefix, 1, 2, 7, 8], 2)))).toEqual(rows);
+    });
   });
 
   it("matches a variant by any alias of its type", () => {

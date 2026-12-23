@@ -1,7 +1,7 @@
 import { DecodeError, NeedMoreData, UnsupportedTypeError } from "../errors.js";
 import { ByteReader, ByteWriter } from "../internal/bytes.js";
 import type { Column } from "./column.js";
-import { createColumn } from "./factory.js";
+import { createColumn, createSentColumn } from "./factory.js";
 import { StringColumn } from "./string.js";
 import { formatType, MAX_TYPE_DEPTH, type TypeArg, type TypeNode } from "./type-parser.js";
 import { byName, type VariantValue } from "./variant.js";
@@ -864,7 +864,7 @@ export function sharedValueColumn(b: Uint8Array): Column<unknown> | null {
     const w = new ByteWriter();
     g.prefix(w);
     g.data(w);
-    const col = createColumn(formatType(t));
+    const col = createSentColumn(formatType(t));
     const native = new ByteReader(w.finish().slice());
     col.readPrefix(native);
     col.decode(native, 1);

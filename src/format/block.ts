@@ -1,5 +1,5 @@
 import type { Column } from "../columns/column.js";
-import { createColumn } from "../columns/factory.js";
+import { createSentColumn } from "../columns/factory.js";
 import { formatType, parseType, sortEnums } from "../columns/type-parser.js";
 import { ChconnError, DecodeError, NeedMoreData } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
@@ -113,7 +113,7 @@ export function decodeBlock(
       }
       let col: Column<unknown>;
       if (into === undefined) {
-        col = wire(() => createColumn(type));
+        col = wire(() => createSentColumn(type));
       } else {
         col = into[i] as Column<unknown>;
         if (type !== col.type) {

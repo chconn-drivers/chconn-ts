@@ -2,7 +2,7 @@ import { DecodeError } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
 import type { Column } from "./column.js";
 import { createColumn } from "./factory.js";
-import { parseType, type TypeNode } from "./type-parser.js";
+import { hasUnsortedEnum, parseType, type TypeNode } from "./type-parser.js";
 
 /** A Variant or Dynamic row: the type of the value's variant, and the value as that column reads it. */
 export interface VariantValue {
@@ -79,21 +79,33 @@ export class VariantColumn implements Column<VariantValue | null> {
   /** Row of each row in its variant column. */
   private pos = new Uint32Array(0);
   private len = 0;
+  /** For the next decode only: the index in `cols` of each variant as the data numbers them. */
+  private sent: number[] | undefined;
 
-  /** `names` (default each column's `type`) are the type names the variants are sorted by. */
-  constructor(variants: Column<unknown>[], names?: string[]) {
+  /**
+   * `sent` (internal) are the type names of the variants as data to be read has them: its order is
+   * kept, as server versions differ in some names and so in the order.
+   */
+  constructor(variants: Column<unknown>[], sent?: string[]) {
     if (variants.length === 0 || variants.length > NULL_DISCRIMINATOR) {
       throw new RangeError(`Variant needs 1 to ${NULL_DISCRIMINATOR} variants`);
     }
-    const order = variants.map((c, i) => ({ c, name: names?.[i] ?? c.type }));
-    order.sort((a, b) => byName(a.name, b.name));
-    order.forEach((o, i) => {
-      const why = notAVariantMember(o.c.type);
-      if (why !== undefined) throw new RangeError(`${why}: ${o.c.type}`);
-      if (i > 0 && o.c.type === order[i - 1]?.c.type) {
-        throw new RangeError(`Variant has ${o.c.type} twice`);
-      }
-    });
+    // No server names an Enum so: the name this driver writes back has its values sorted, and the
+    // server then sorts the variants by it.
+    const renamed = sent?.some(hasUnsortedEnum) ?? false;
+    const order = variants.map((c, i) => ({ c, i, name: (!renamed && sent?.[i]) || c.type }));
+    if (sent === undefined || renamed) order.sort((a, b) => byName(a.name, b.name));
+    const types = new Set<string>();
+    for (const { c } of order) {
+      const why = notAVariantMember(c.type);
+      if (why !== undefined) throw new RangeError(`${why}: ${c.type}`);
+      if (types.has(c.type)) throw new RangeError(`Variant has ${c.type} twice`);
+      types.add(c.type);
+    }
+    if (renamed) {
+      this.sent = [];
+      for (const [d, o] of order.entries()) this.sent[o.i] = d;
+    }
     this.cols = order.map((o) => o.c);
     this.names = order.map((o) => o.name);
     this.typeName = `Variant(${this.cols.map((c) => c.type).join(", ")})`;
@@ -107,7 +119,7 @@ export class VariantColumn implements Column<VariantValue | null> {
     return this.len;
   }
 
-  /** The variant columns, sorted by type name. */
+  /** The variant columns, sorted by type name as the server sorts them. */
   get variants(): readonly Column<unknown>[] {
     return this.cols;
   }
@@ -241,7 +253,7 @@ export class VariantColumn implements Column<VariantValue | null> {
       if (mode !== BASIC_MODE) {
         throw new DecodeError(`unsupported Variant discriminators serialization mode ${mode}`);
       }
-      for (const c of this.cols) c.readPrefix(r);
+      for (const c of this.sentCols()) c.readPrefix(r);
     } catch (e) {
       r.offset = begin;
       throw e;
@@ -270,10 +282,13 @@ export class VariantColumn implements Column<VariantValue | null> {
         pos[i] = counts[d] as number;
         counts[d] = (counts[d] as number) + 1;
       }
-      this.cols.forEach((c, d) => {
+      this.sentCols().forEach((c, d) => {
         c.decode(r, counts[d] as number);
       });
-      this.disc = src.slice();
+      const sent = this.sent;
+      // 255 (NULL) has no entry.
+      this.disc = sent === undefined ? src.slice() : src.map((d) => sent[d] ?? d);
+      this.sent = undefined;
       this.pos = pos;
       this.len = rows;
     } catch (e) {
@@ -287,6 +302,10 @@ export class VariantColumn implements Column<VariantValue | null> {
   encode(w: ByteWriter): void {
     w.bytes(this.discriminators);
     for (const c of this.cols) c.encode(w);
+  }
+
+  private sentCols(): Column<unknown>[] {
+    return this.sent?.map((d) => this.cols[d] as Column<unknown>) ?? this.cols;
   }
 
   private checkIndex(i: number): void {
