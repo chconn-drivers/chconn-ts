@@ -1,5 +1,6 @@
 import { DecodeError } from "../errors.js";
 import { type ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { DynamicColumn } from "./dynamic.js";
 import { MapColumn } from "./map.js";
@@ -271,6 +272,15 @@ export class JsonColumn implements Column<Record<string, unknown>> {
   }
 
   append(value: Record<string, unknown>): void {
+    const row = this.length;
+    try {
+      this.add(value);
+    } catch (e) {
+      throw atRow(e, row);
+    }
+  }
+
+  private add(value: Record<string, unknown>): void {
     if (!isPlainObject(value)) throw new RangeError("JSON expects a plain object");
     const typedValues = new Map<number, unknown>();
     const dynamicValues = new Map<string, VariantValue>();

@@ -1,5 +1,6 @@
 import { DecodeError, NeedMoreData } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 
 /** Cumulative UInt64 end offsets shared by Array and Map. @internal */
@@ -117,13 +118,13 @@ export class ArrayColumn<T> implements Column<T[]> {
   append(value: T[]): void {
     // A string's characters would be the elements.
     if (typeof value === "string" || typeof value?.[Symbol.iterator] !== "function")
-      throw new RangeError(`${this.type} expects an array`);
+      throw atRow(new RangeError(`${this.type} expects an array`), this.length);
     const before = this.inner.length;
     try {
       for (const v of value) this.inner.append(v);
     } catch (e) {
       this.inner.truncate(before);
-      throw e;
+      throw atRow(e, this.length);
     }
     this.offs.push(this.inner.length);
   }

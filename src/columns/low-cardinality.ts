@@ -1,5 +1,6 @@
 import { DecodeError } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 
 const KEYS_SERIALIZATION_VERSION = 1n;
@@ -91,7 +92,13 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
       this.push(0);
       return;
     }
-    this.push(this.keyFor(value as T));
+    let key: number;
+    try {
+      key = this.keyFor(value as T);
+    } catch (e) {
+      throw atRow(e, this.len); // not the dictionary's row
+    }
+    this.push(key);
   }
 
   /** @internal Nullable: null; otherwise the dictionary type's default. */

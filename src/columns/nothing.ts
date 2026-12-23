@@ -1,4 +1,5 @@
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 
 /**
@@ -22,7 +23,8 @@ export class NothingColumn implements Column<null> {
   }
 
   append(value: null): void {
-    if (value !== null) throw new RangeError(`${String(value)} is not a valid Nothing`);
+    if (value !== null)
+      throw atRow(new RangeError(`${String(value)} is not a valid Nothing`), this.len);
     this.len++;
   }
 

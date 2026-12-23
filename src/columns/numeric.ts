@@ -1,4 +1,5 @@
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 
 if (new Uint8Array(new Uint16Array([1]).buffer)[0] !== 1) {
@@ -60,7 +61,11 @@ export class FixedStorage<A extends TypedArray, T = number> implements Column<T>
     if (!this.owned || (this.len + 1) * this.stride > this.data.length) {
       this.grow(this.len + 1);
     }
-    this.put(this.len, value);
+    try {
+      this.put(this.len, value);
+    } catch (e) {
+      throw atRow(e, this.len);
+    }
     this.len++;
   }
 

@@ -1,5 +1,6 @@
 import { DecodeError } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { createColumn, createSentColumn } from "./factory.js";
 import { SharedVariantColumn } from "./shared-variant.js";
@@ -52,6 +53,15 @@ export class DynamicColumn implements Column<VariantValue | null> {
    * (any type `createColumn` accepts). RangeError when the type cannot be created.
    */
   append(value: VariantValue | null): void {
+    const row = this.length;
+    try {
+      this.add(value);
+    } catch (e) {
+      throw atRow(e, row);
+    }
+  }
+
+  private add(value: VariantValue | null): void {
     // A block's types start over: a reset column keeps the last block's for decoding only.
     if (this.v.length === 0) this.v.dropEmpty(this.shared);
     if (value === null) {

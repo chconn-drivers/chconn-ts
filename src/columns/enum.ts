@@ -1,4 +1,5 @@
 import { DecodeError } from "../errors.js";
+import { atRow } from "./append-error.js";
 import { FixedColumn, type TypedArrayCtor } from "./numeric.js";
 import { quote } from "./type-parser.js";
 
@@ -31,7 +32,8 @@ export class EnumColumn extends FixedColumn<EnumArray, string> {
   override append(value: string | number): void {
     if (typeof value === "number") {
       const name = this.byValue.get(value);
-      if (name === undefined) throw new RangeError(`unknown enum value ${value} for ${this.type}`);
+      if (name === undefined)
+        throw atRow(new RangeError(`unknown enum value ${value} for ${this.type}`), this.len);
       super.append(name);
     } else {
       super.append(value);

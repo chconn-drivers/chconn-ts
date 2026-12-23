@@ -1,4 +1,5 @@
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import { Offsets } from "./array.js";
 import type { Column } from "./column.js";
 
@@ -44,7 +45,7 @@ export class MapColumn<K, V> implements Column<Map<K, V>> {
 
   append(value: Map<K, V>): void {
     if (!(value instanceof Map) && !isPairs(value)) {
-      throw new RangeError(`${this.type} expects a Map`);
+      throw atRow(new RangeError(`${this.type} expects a Map`), this.length);
     }
     const before = this.keyColumn.length;
     try {
@@ -55,7 +56,7 @@ export class MapColumn<K, V> implements Column<Map<K, V>> {
     } catch (e) {
       this.keyColumn.truncate(before);
       this.valueColumn.truncate(before);
-      throw e;
+      throw atRow(e, this.length);
     }
     this.offs.push(this.keyColumn.length);
   }

@@ -1,3 +1,4 @@
+import { atRow } from "./append-error.js";
 import { FixedColumn } from "./numeric.js";
 import { quote } from "./type-parser.js";
 
@@ -100,7 +101,7 @@ export class DateTime64Column extends FixedColumn<BigInt64Array, Date> {
   /** Appends raw ticks without converting through `Date`. */
   appendTicks(ticks: bigint): void {
     if (ticks < I64_MIN || ticks > I64_MAX) {
-      throw new RangeError(`${ticks} out of range for ${this.type}`);
+      throw atRow(new RangeError(`${ticks} out of range for ${this.type}`), this.len);
     }
     super.append(EPOCH);
     this.data[this.len - 1] = ticks;

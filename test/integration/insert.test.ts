@@ -305,6 +305,32 @@ describe.each(TRANSPORTS)("Connection.insert over %s (integration)", (transport)
     await conn.exec("DROP TABLE chconn_ts_insert_into_bad");
   });
 
+  it("names the column and the row of a value that append refuses", async () => {
+    const conn = await open();
+    const t = "chconn_ts_insert_append_errors";
+    await table(conn, t, "(n UInt8, a Array(UInt8)) ENGINE = Memory");
+    // One row is in the columns before the first append; a block is sent after two rows.
+    const into = [col("UInt8", [9]), col("Array(UInt8)", [[9]])];
+    const s = await conn.insertStream(`INSERT INTO ${t} (n, a) VALUES`, { into, blockRows: 3 });
+    const message = (...row: unknown[]) => {
+      try {
+        s.append(...row);
+      } catch (e) {
+        expect(e).toBeInstanceOf(RangeError);
+        return (e as Error).message;
+      }
+      throw new Error("expected a throw");
+    };
+    expect(message(300, [])).toBe('300 is not a valid UInt8 (column "n", row 0)');
+    for (let i = 0; i < 4; i++) {
+      expect(message(i, [1, 2, 300])).toBe(`300 is not a valid UInt8 (column "a", row ${i})`);
+      s.append(i, [i]);
+    }
+    await s.end();
+    expect(await one(conn, `SELECT groupArray(n) FROM ${t}`)).toEqual([9, 0, 1, 2, 3]);
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
   // HTTP inserts have no server header: untyped append needs `into`.
   it.runIf(transport === "tcp")(
     "checks append arity and values, leaving the buffered rows unchanged",

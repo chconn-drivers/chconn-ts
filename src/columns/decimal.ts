@@ -1,4 +1,5 @@
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { Int32Column, Int64Column } from "./numeric.js";
 import { Int128Column, Int256Column } from "./wide.js";
@@ -52,10 +53,13 @@ export class DecimalColumn implements Column<string> {
 
   append(value: string): void {
     const m = DECIMAL.exec(value);
-    if (!m) throw new RangeError(`invalid decimal ${JSON.stringify(value)}`);
+    if (!m) throw atRow(new RangeError(`invalid decimal ${JSON.stringify(value)}`), this.length);
     const frac = m[3] ?? "";
     if (frac.length > this.scale) {
-      throw new RangeError(`${value} has more than ${this.scale} fraction digits`);
+      throw atRow(
+        new RangeError(`${value} has more than ${this.scale} fraction digits`),
+        this.length,
+      );
     }
     const mag = BigInt((m[2] as string) + frac.padEnd(this.scale, "0"));
     this.appendRaw(m[1] === "-" ? -mag : mag);
@@ -63,7 +67,7 @@ export class DecimalColumn implements Column<string> {
 
   appendRaw(v: bigint): void {
     if (v > this.limit || v < -this.limit) {
-      throw new RangeError(`${v} out of range for ${this.type}`);
+      throw atRow(new RangeError(`${v} out of range for ${this.type}`), this.length);
     }
     this.inner.append(this.inner instanceof Int32Column ? Number(v) : v);
   }

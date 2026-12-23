@@ -1,5 +1,6 @@
 import { DecodeError, NeedMoreData } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { FixedStorage } from "./numeric.js";
 
@@ -121,7 +122,8 @@ export class StringColumn implements Column<string> {
   }
 
   append(value: string): void {
-    if (typeof value !== "string") throw new RangeError(`${String(value)} is not a valid String`);
+    if (typeof value !== "string")
+      throw atRow(new RangeError(`${String(value)} is not a valid String`), this.len);
     if (this.wire) this.own();
     const start = this.size();
     const n = value.length;
@@ -393,7 +395,8 @@ export class FixedStringColumn extends FixedStorage<Uint8Array, Uint8Array> {
   appendString(s: string): void {
     const b = encoder.encode(s);
     if (b.length > this.n) {
-      throw new RangeError(`string of ${b.length} bytes does not fit FixedString(${this.n})`);
+      const e = new RangeError(`string of ${b.length} bytes does not fit FixedString(${this.n})`);
+      throw atRow(e, this.len);
     }
     const row = new Uint8Array(this.n);
     row.set(b);
@@ -402,10 +405,11 @@ export class FixedStringColumn extends FixedStorage<Uint8Array, Uint8Array> {
 
   override append(value: Uint8Array): void {
     if (!(value instanceof Uint8Array) && !isForeignBytes(value)) {
-      throw new RangeError(`${this.type} expects a Uint8Array, got ${typeof value}`);
+      const e = new RangeError(`${this.type} expects a Uint8Array, got ${typeof value}`);
+      throw atRow(e, this.len);
     }
     if (value.length !== this.n) {
-      throw new RangeError(`expected ${this.n} bytes, got ${value.length}`);
+      throw atRow(new RangeError(`expected ${this.n} bytes, got ${value.length}`), this.len);
     }
     super.append(value);
   }
