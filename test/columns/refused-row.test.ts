@@ -181,3 +181,47 @@ it("a LowCardinality(FixedString) refuses other lengths, also of a value it hold
     }
   }
 });
+
+it.each<[type: string, first: unknown, refused: unknown, next: unknown, stored: unknown]>([
+  ["Float32", 5, 1.1, 9, Math.fround(1.1)],
+  ["Nullable(Float32)", 5, 1.1, 9, Math.fround(1.1)],
+  ["BFloat16", 5, 1.1, 9, 1.09375],
+  ["SimpleAggregateFunction(any, Float32)", 5, 1.1, 9, Math.fround(1.1)],
+  ["DateTime", new Date(5000), new Date(1500), new Date(9000), new Date(1000)],
+  ["Date", new Date(864e5), new Date(1728e5 + 1), new Date(0), new Date(1728e5)],
+  ["IPv6", "::5", "0:0::1", "::9", "::1"],
+  [
+    "UUID",
+    "00000000-0000-0000-0000-000000000005",
+    "ABCDEF00-0000-0000-0000-000000000000",
+    "00000000-0000-0000-0000-000000000009",
+    "abcdef00-0000-0000-0000-000000000000",
+  ],
+  ["Enum8('a' = 1, 'b' = 2, 'c' = 3)", "a", 2, "c", "b"],
+])(
+  "a LowCardinality(%s) forgets the key of a refused row",
+  (inner, first, refused, next, stored) => {
+    const type = `Tuple(LowCardinality(${inner}), UInt8)`;
+    const made = createColumn(type);
+    made.append([first, 1]);
+    for (const c of [made, read(type, bytesOf(made), 1)]) {
+      const before = bytesOf(c);
+      expect(() => c.append([refused, 256])).toThrow(RangeError);
+      expect(bytesOf(c)).toEqual(before);
+      c.append([next, 1]);
+      c.append([refused, 1]);
+      expect(all(c)).toEqual([
+        [first, 1],
+        [next, 1],
+        [stored, 1],
+      ]);
+    }
+  },
+);
+
+it("an Array of a LowCardinality(Float32) forgets the keys of a refused row", () => {
+  const c = createColumn("Array(LowCardinality(Float32))");
+  expect(() => c.append([1.1, "bad"])).toThrow(RangeError);
+  c.append([2.2, 1.1]);
+  expect(all(c)).toEqual([[Math.fround(2.2), Math.fround(1.1)]]);
+});

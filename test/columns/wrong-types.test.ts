@@ -155,25 +155,28 @@ describe("a value that would be stored as another", () => {
     expect(good.map((_, i) => c.at(i))).toEqual([...good.slice(0, -1), 0]);
   });
 
-  it.each(["Float32", "Float64", "BFloat16", "Nullable(Float64)"])(
-    "LowCardinality(%s) keeps -0 and 0",
-    (type) => {
-      const c = createColumn(`LowCardinality(${type})`) as LowCardinalityColumn<number, boolean>;
-      const values = [0, -0, 1, -0, 0];
-      for (const v of values) c.append(v);
-      const w = new ByteWriter();
-      c.writePrefix(w);
-      c.encode(w);
-      const r = new ByteReader(w.finish().slice());
-      const read = createColumn(c.type) as typeof c;
-      read.readPrefix(r);
-      read.decode(r, values.length);
-      const keys = read.dictionary.length;
-      for (const v of values) read.append(v);
-      expect(read.dictionary.length).toBe(keys);
-      for (const [i, v] of [...values, ...values].entries()) expect(read.at(i)).toBe(v);
-    },
-  );
+  it.each([
+    "Float32",
+    "Float64",
+    "BFloat16",
+    "Nullable(Float64)",
+    "SimpleAggregateFunction(any, Float64)",
+  ])("LowCardinality(%s) keeps -0 and 0", (type) => {
+    const c = createColumn(`LowCardinality(${type})`) as LowCardinalityColumn<number, boolean>;
+    const values = [0, -0, 1, -0, 0];
+    for (const v of values) c.append(v);
+    const w = new ByteWriter();
+    c.writePrefix(w);
+    c.encode(w);
+    const r = new ByteReader(w.finish().slice());
+    const read = createColumn(c.type) as typeof c;
+    read.readPrefix(r);
+    read.decode(r, values.length);
+    const keys = read.dictionary.length;
+    for (const v of values) read.append(v);
+    expect(read.dictionary.length).toBe(keys);
+    for (const [i, v] of [...values, ...values].entries()) expect(read.at(i)).toBe(v);
+  });
 
   it("LowCardinality(Int32) has one key for 0 and -0", () => {
     const c = createColumn("LowCardinality(Int32)") as LowCardinalityColumn<number>;

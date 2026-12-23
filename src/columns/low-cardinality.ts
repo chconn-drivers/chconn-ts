@@ -2,6 +2,8 @@ import { DecodeError } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
 import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
+import { SimpleAggregateFunctionColumn } from "./simple-aggregate.js";
+import { StringColumn } from "./string.js";
 
 const KEYS_SERIALIZATION_VERSION = 1n;
 const NEED_GLOBAL_DICTIONARY = 1 << 8;
@@ -9,6 +11,7 @@ const HAS_ADDITIONAL_KEYS = 1 << 9;
 // chconn always sets both of these when writing; matched for byte-identical output.
 const WRITE_FLAGS = HAS_ADDITIONAL_KEYS | (1 << 10);
 const INDEX_BYTES = [1, 2, 4, 8] as const;
+const encoder = new TextEncoder();
 
 /** The key of -0 in a column of floats: a Map takes it for 0. */
 const NEGATIVE_ZERO = Symbol("-0");
@@ -46,6 +49,8 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   readonly dictionary: Column<T>;
   private readonly nullable: boolean;
   private readonly floats: boolean;
+  /** The dictionary, if it holds strings. */
+  private readonly strings: StringColumn | undefined;
   private idx = new Uint32Array(0);
   private len = 0;
   private keys = new Map<unknown, number>();
@@ -58,6 +63,11 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   private keysValid = true;
   /** The row that added each key, from key `firstAdded` on: the ones before were read. */
   private addedAt = new Uint32Array(0);
+  /**
+   * What `keys` or `objectKeys` has for each of these: made of the value as given, where the
+   * dictionary can hold another one (1.1 as a Float32).
+   */
+  private addedKeys: unknown[] = [];
   private firstAdded = 0;
   /**
    * Dictionary values already read by `at`, by key: decoding a string once per key, not per row.
@@ -70,7 +80,10 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   constructor(dictionary: Column<T>, nullable?: N) {
     this.dictionary = dictionary;
     this.nullable = nullable === true;
-    this.floats = /^B?Float/.test(dictionary.type);
+    let stored: Column<unknown> = dictionary;
+    while (stored instanceof SimpleAggregateFunctionColumn) stored = stored.inner;
+    this.floats = /^B?Float/.test(stored.type);
+    this.strings = stored instanceof StringColumn ? stored : undefined;
     this.type = this.nullable
       ? `LowCardinality(Nullable(${dictionary.type}))`
       : `LowCardinality(${dictionary.type})`;
@@ -129,7 +142,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     const existing = keys.get(key);
     if (existing === undefined) {
       keys.set(key, n);
-      this.added(n);
+      this.added(n, key);
       this.push(n);
     } else {
       this.dictionary.truncate(n);
@@ -147,9 +160,10 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     while (keep > this.firstAdded && (this.addedAt[keep - 1] as number) >= length) keep--;
     if (keep === this.dictionary.length) return;
     for (let k = keep; k < this.dictionary.length; k++) {
-      const v = this.dictionary.at(k);
-      this.keysOf(v).delete(this.keyOf(v));
+      const key = this.addedKeys[k - this.firstAdded];
+      for (const keys of [this.keys, this.objectKeys]) if (keys.get(key) === k) keys.delete(key);
     }
+    this.addedKeys.length = keep - this.firstAdded;
     this.dictionary.truncate(keep);
     this.decoded.length = Math.min(this.decoded.length, keep);
   }
@@ -256,6 +270,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.clearKeys();
     this.keysValid = false;
     this.firstAdded = this.dictionary.length;
+    this.addedKeys = [];
   }
 
   private resetDictionary(): void {
@@ -266,6 +281,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     // Key 0 is the null placeholder: the dictionary's default value.
     if (this.nullable) this.dictionary.appendDefault();
     this.firstAdded = this.dictionary.length;
+    this.addedKeys = [];
   }
 
   private keysOf(value: unknown): Map<unknown, number> {
@@ -287,11 +303,20 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.clearKeys();
     for (let k = this.nullable ? 1 : 0; k < this.dictionary.length; k++) {
       const v = this.dictionary.at(k);
+      if (this.isNotUtf8(k, v)) continue;
       const key = this.keyOf(v);
       const keys = this.keysOf(v);
       if (!keys.has(key)) keys.set(key, k);
     }
     this.keysValid = true;
+  }
+
+  /** Whether `v` is only how the bytes of dictionary key `k` read: no string is stored as them. */
+  private isNotUtf8(k: number, v: unknown): boolean {
+    if (this.strings === undefined || !(v as string).includes("\ufffd")) return false;
+    const bytes = this.strings.bytesAt(k);
+    const own = encoder.encode(v as string);
+    return own.length !== bytes.length || own.some((b, i) => b !== bytes[i]);
   }
 
   /** Dictionary key for `value`, adding it (in first-appearance order) if new. */
@@ -318,18 +343,19 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     const k = this.dictionary.length;
     this.dictionary.append(value);
     keys.set(key, k);
-    this.added(k);
+    this.added(k, key);
     return k;
   }
 
-  /** Notes that the row being appended added key `k`. */
-  private added(k: number): void {
+  /** Notes that the row being appended added key `k`, for `key`. */
+  private added(k: number, key: unknown): void {
     if (k >= this.addedAt.length) {
       const next = new Uint32Array(Math.max(k * 2, 16));
       next.set(this.addedAt);
       this.addedAt = next;
     }
     this.addedAt[k] = this.len;
+    this.addedKeys.push(key);
   }
 
   private push(k: number): void {

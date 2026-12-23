@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { createColumn } from "../../src/columns/factory.js";
 import { LowCardinalityColumn } from "../../src/columns/low-cardinality.js";
 import { UInt32Column } from "../../src/columns/numeric.js";
 import { FixedStringColumn, StringColumn } from "../../src/columns/string.js";
@@ -313,3 +314,22 @@ describe("LowCardinalityColumn.at after the dictionary changes", () => {
     expect(c.at(0)).not.toBe(c.at(1));
   });
 });
+
+it.each(["LowCardinality(String)", "LowCardinality(SimpleAggregateFunction(any, String))"])(
+  "%s takes U+FFFD for itself, not for bytes it read that are not UTF-8",
+  (type) => {
+    const c = createColumn(type) as LowCardinalityColumn<string>;
+    for (const v of ["x", "\ufffd", "a"]) c.append(v);
+    const w = new ByteWriter();
+    c.writePrefix(w);
+    c.encode(w);
+    const bytes = w.finish().slice();
+    bytes[bytes.indexOf(0x78)] = 0xff;
+    const r = new ByteReader(bytes);
+    c.readPrefix(r);
+    c.decode(r, 3);
+    expect(c.at(0)).toBe("\ufffd");
+    for (const v of ["\ufffd", "a"]) c.append(v);
+    expect([...c.indices]).toEqual([0, 1, 2, 1, 2]);
+  },
+);
