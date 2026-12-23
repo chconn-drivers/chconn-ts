@@ -480,6 +480,18 @@ describe("JsonColumn", () => {
     }
   });
 
+  it("keeps the sign of a number -0, as a Float64", () => {
+    expect(inferJsonValue(-0)).toEqual({ type: "Float64", value: -0 });
+    expect(inferJsonValue([1, -0])).toEqual({ type: "Array(Float64)", value: [1, -0] });
+    expect(inferJsonValue([0, 0n])).toEqual({ type: "Array(Int64)", value: [0n, 0n] });
+    expect(() => inferJsonValue([-0, 2n ** 53n + 1n])).toThrow(RangeError);
+    for (const type of ["JSON", "JSON(max_dynamic_paths=0)", "JSON(a Float64, l Array(Float64))"]) {
+      const c = createColumn(type);
+      c.append({ a: -0, l: [-0, 1] });
+      expect(all(roundTrip(c).out), type).toEqual([{ a: -0, l: [-0, 1] }]);
+    }
+  });
+
   it("reads a SKIP REGEXP JavaScript cannot compile, and refuses appends to it", () => {
     const t = "JSON(SKIP REGEXP '(?i)foo')";
     const c = createColumn(t) as JsonColumn;

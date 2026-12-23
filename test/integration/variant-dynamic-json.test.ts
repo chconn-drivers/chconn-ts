@@ -39,7 +39,7 @@ function col(type: string, values: unknown[]): Column<unknown> {
 function pastLimitRow(i: number): Record<string, unknown> {
   return {
     id: i,
-    [`k${i % 7}`]: -i,
+    [`k${i % 7}`]: 0 - i, // no -0, which is a Float64
     ...(i % 2 === 0 && { s: ["x", 'y"q\\', "é"][i % 3] }),
     ...(i % 3 === 0 && { o: { f: i + 0.5, b: i % 2 === 1 } }),
     ...(i % 5 === 0 && { arr: [i, -1] }),
@@ -347,6 +347,7 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
       ["CAST(-5 AS Int64)", -5],
       ["toUInt64('18446744073709551615')", (1n << 64n) - 1n],
       ["toFloat64(-2.25)", -2.25],
+      ["toFloat64('-0')", -0],
       ["toDateTime64('2024-05-06 07:08:09.123', 3)", new Date("2024-05-06T07:08:09.123Z")],
       ["CAST([1, -2] AS Array(Int64))", [1, -2]],
       ["CAST([] AS Array(String))", []],

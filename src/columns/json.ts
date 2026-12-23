@@ -99,7 +99,8 @@ function inferType(v: unknown): string {
     case "boolean":
       return "Bool";
     case "number":
-      if (!Number.isInteger(v)) return "Float64";
+      // No integer type has a -0.
+      if (!Number.isInteger(v) || Object.is(v, -0)) return "Float64";
       return intType(BigInt(v)) ?? "Float64";
     case "bigint": {
       const t = intType(v);
@@ -144,7 +145,7 @@ function convert(v: unknown, type: string): unknown {
 /**
  * The type and value a JSON leaf is written as in a dynamic path, inferred as the server infers
  * JSON input: string → String, boolean → Bool, integer → Int64 (UInt64 from 2^63 to 2^64 - 1,
- * Float64 beyond for a number, RangeError beyond for a bigint), other number → Float64,
+ * Float64 beyond for a number, RangeError beyond for a bigint), other number and -0 → Float64,
  * Date → DateTime64(3), array → Array(T) of its elements' common type (integers with other
  * numbers are Float64, non-negative integers with UInt64 ones UInt64; an empty array is
  * Array(String)). Any other mix, null inside an array, objects inside an array and anything else
