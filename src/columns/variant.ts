@@ -3,6 +3,7 @@ import type { ByteReader, ByteWriter } from "../internal/bytes.js";
 import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { createColumn } from "./factory.js";
+import { ordersAs } from "./server-names.js";
 import { hasUnsortedEnum, parseType, type TypeNode } from "./type-parser.js";
 
 /** A Variant or Dynamic row: the type of the value's variant, and the value as that column reads it. */
@@ -287,6 +288,14 @@ export class VariantColumn implements Column<VariantValue | null> {
 
   /** @internal */
   writePrefix(w: ByteWriter): void {
+    // Types that were read have the order of the server they came from.
+    const types = this.cols.map((c) => c.type);
+    if (w.server !== undefined && !ordersAs(types, w.server)) {
+      const { major, minor } = w.server;
+      throw new RangeError(
+        `server ${major}.${minor} orders these types differently: ${types.join(", ")}`,
+      );
+    }
     w.u64(BASIC_MODE);
     for (const c of this.cols) c.writePrefix(w);
   }

@@ -1426,6 +1426,28 @@ describe("Variant, Dynamic and JSON edge cases", () => {
       expect(all(e)).toEqual([e.at(0), e.at(0)]);
       expect(e.valueAt(1)).toEqual(rows);
       expect(all(again(e))).toEqual(all(e));
+      // Written to a server that has the other order, they would be swapped.
+      const write = (c: Column<unknown>, major: number, minor: number) => () =>
+        encodeBlock(new ByteWriter(), { c }, { server: { major, minor } });
+      for (const v of [c, d]) {
+        for (const [major, minor] of [
+          [24, 3],
+          [24, 8],
+          [25, 8],
+          [26, 3],
+        ] as const)
+          write(v, major, minor)();
+        // One between two known versions can have either.
+        for (const [major, minor] of [
+          [26, 5],
+          [26, 8],
+          [27, 1],
+        ] as const) {
+          expect(write(v, major, minor)).toThrow(
+            `column "c": server ${major}.${minor} orders these types differently: `,
+          );
+        }
+      }
       // Of a type given by hand, the order is that of 26.8.
       expect(createColumn(b.types[0] as string).type).toBe(
         "Variant(Tuple(`from` UInt8), Tuple(a UInt8))",

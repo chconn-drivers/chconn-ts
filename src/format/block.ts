@@ -2,7 +2,7 @@ import type { Column } from "../columns/column.js";
 import { createSentColumn } from "../columns/factory.js";
 import { formatType, parseType, sortEnums } from "../columns/type-parser.js";
 import { ChconnError, DecodeError, NeedMoreData } from "../errors.js";
-import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import type { ByteReader, ByteWriter, ServerVersion } from "../internal/bytes.js";
 
 /**
  * One decoded Native block. Produced by `NativeReader`; not constructible by callers.
@@ -153,11 +153,16 @@ export function decodeBlock(
   }
 }
 
+/** @internal How a block is written: `server` is the one it is for, if known. */
+export interface BlockEncodeOptions extends BlockDecodeOptions {
+  server?: ServerVersion | undefined;
+}
+
 /** @internal Encodes a block; checks every length first so nothing is written for an invalid block. */
 export function encodeBlock(
   w: ByteWriter,
   columns: Record<string, Column<unknown>>,
-  opts: BlockDecodeOptions = {},
+  opts: BlockEncodeOptions = {},
 ): void {
   const entries = Object.entries(columns);
   const rows = entries[0]?.[1].length ?? 0;
@@ -175,6 +180,7 @@ export function encodeBlock(
     w.i32(-1); // bucket_num
     w.uvarint(0);
   }
+  w.server = opts.server;
   w.uvarint(entries.length);
   w.uvarint(rows);
   for (const [name, col] of entries) {
@@ -182,7 +188,12 @@ export function encodeBlock(
     w.string(col.type);
     if (opts.customSerialization) w.u8(0); // has_custom: never sent
     if (rows === 0) continue; // no data section, as ClickHouse (see decodeBlock)
-    col.writePrefix(w);
-    col.encode(w);
+    try {
+      col.writePrefix(w);
+      col.encode(w);
+    } catch (e) {
+      if (!(e instanceof RangeError)) throw e;
+      throw new RangeError(`column ${JSON.stringify(name)}: ${e.message}`, { cause: e });
+    }
   }
 }

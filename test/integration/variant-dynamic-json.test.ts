@@ -450,6 +450,41 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
     await conn.exec(`DROP TABLE ${t}`);
   });
 
+  it("refuses a Dynamic block with the order of another server version", async () => {
+    const conn = await open();
+    const t = `chconn_ts_dynamic_sent_${transport}`;
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    await conn.exec(`CREATE TABLE ${t} (v Dynamic) ENGINE = Memory`);
+    const { major, minor } = conn.serverInfo;
+    /** Reads a block with these types, a value of each. */
+    const block = (names: string[]): DynamicColumn => {
+      const w = new ByteWriter();
+      w.u64(1n);
+      w.uvarint(2);
+      w.uvarint(2);
+      for (const n of names) w.string(n);
+      w.u64(0n);
+      w.bytes(Uint8Array.of(1, 2, 7, 8));
+      const v = new DynamicColumn();
+      const r = new ByteReader(w.finish());
+      v.readPrefix(r);
+      v.decode(r, 2);
+      return v;
+    };
+    const old = block(["Tuple(a UInt8)", "Tuple(from UInt8)"]);
+    const quoted = block(["Tuple(`from` UInt8)", "Tuple(a UInt8)"]);
+    const [own, other] = major * 100 + minor >= 2608 ? [quoted, old] : [old, quoted];
+    await conn.insert(`INSERT INTO ${t}`, { v: own });
+    const got = await rows(
+      conn,
+      `SELECT v FROM ${t} ORDER BY toUInt8OrZero(extract(toString(v), '\\\\d'))`,
+    );
+    expect(got.flat()).toEqual(rowsOf(own));
+    await expect(conn.insert(`INSERT INTO ${t}`, { v: other })).rejects.toThrow(
+      /column "v": server .* orders these types differently/,
+    );
+  });
+
   it("encodes shared data values as the server does", async () => {
     const conn = await open();
     for (const [expr, value] of [

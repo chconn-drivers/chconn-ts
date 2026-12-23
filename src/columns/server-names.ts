@@ -1,14 +1,9 @@
+import type { ServerVersion } from "../internal/bytes.js";
 import { formatTypeAs, parseType, type TypeNode } from "./type-parser.js";
 import { byName } from "./variant.js";
 
 // A server orders the types of a Variant or Dynamic by their names, and versions differ in the
 // names they write in back quotes.
-
-/** The version of a server, as its hello has it. */
-export interface ServerVersion {
-  major: number;
-  minor: number;
-}
 
 /**
  * The words that 26.8, and `formatType`, have in quotes and older servers write bare, by version;

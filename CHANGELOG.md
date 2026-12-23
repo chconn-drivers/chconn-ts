@@ -20,6 +20,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 - An array of `[key, value]` pairs for a `Map` that has a key twice is a RangeError: both were stored, and reading gave only the last.
 - The type name of an `EnumColumn` lists its values by number, as the server does. In a `Variant` or `Dynamic` with two Enums written in another order, an insert over HTTP stored the values of one as the other's.
 - The names `all`, `distinct`, `from`, `null`, `select`, `table` and `values` of a Tuple element or a `JSON` path are in back quotes in a column's type, as the server writes them. `QueryResult.columns` has the types as the server sent them.
+- A `Dynamic` value of a type that server versions quote, and so order, differently (the names `from`, `select` and `values`, the `JSON` path `skip`) goes to the shared variant. A block whose types the server would order differently, as one read from another version can be, is a RangeError on insert.
 - `Date32Column` takes any date, as `DateTime64Column` does: one outside 1900 to 2299 was a RangeError, though the server stores and returns it exactly. Before 26.7 the server prints such a `Date32` as `2299-12-31`.
 - `chconn/compat` over TCP prints `JSON` keys that are not valid UTF-8 and read as the same text apart, as the server does; the objects below them were merged, and in a shared `JSON` value one of the values was lost.
 - `chconn/compat` over TCP prints times in the `Fixed/UTC+hh:mm:ss` timezones of the server (it threw a RangeError).

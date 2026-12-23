@@ -1,8 +1,8 @@
 import type { Column } from "../columns/column.js";
 import { type CompressionMethod, encodeFrame, encodeFrameAsync } from "../compress/frame.js";
 import { ProtocolError } from "../errors.js";
-import { encodeBlock } from "../format/block.js";
-import { ByteWriter } from "../internal/bytes.js";
+import { type BlockEncodeOptions, encodeBlock } from "../format/block.js";
+import { ByteWriter, type ServerVersion } from "../internal/bytes.js";
 import { type ClientInfoValues, encodeClientInfo } from "./client-info.js";
 import {
   ClientPacket,
@@ -79,8 +79,13 @@ export function encodeData(
   revision: number,
   columns: Record<string, Column<unknown>>,
   compression: CompressionMethod,
+  server?: ServerVersion,
 ): void {
-  const opts = { blockInfo: true, customSerialization: revision >= REV_CUSTOM_SERIALIZATION };
+  const opts = {
+    blockInfo: true,
+    customSerialization: revision >= REV_CUSTOM_SERIALIZATION,
+    server,
+  };
   w.uvarint(ClientPacket.Data);
   w.string("");
   encodeFramedBlock(w, columns, opts, compression);
@@ -95,14 +100,15 @@ export function encodeNativeBlock(
   w: ByteWriter,
   columns: Record<string, Column<unknown>>,
   compression: CompressionMethod,
+  server?: ServerVersion,
 ): void {
-  encodeFramedBlock(w, columns, {}, compression);
+  encodeFramedBlock(w, columns, { server }, compression);
 }
 
 function encodeFramedBlock(
   w: ByteWriter,
   columns: Record<string, Column<unknown>>,
-  opts: { blockInfo?: boolean; customSerialization?: boolean },
+  opts: BlockEncodeOptions,
   compression: CompressionMethod,
 ): void {
   if (compression === "none") {
@@ -126,8 +132,13 @@ export function encodeDataAsync(
   revision: number,
   columns: Record<string, Column<unknown>>,
   compression: CompressionMethod,
+  server?: ServerVersion,
 ): Promise<Uint8Array> {
-  const opts = { blockInfo: true, customSerialization: revision >= REV_CUSTOM_SERIALIZATION };
+  const opts = {
+    blockInfo: true,
+    customSerialization: revision >= REV_CUSTOM_SERIALIZATION,
+    server,
+  };
   const w = new ByteWriter();
   w.uvarint(ClientPacket.Data);
   w.string("");
@@ -138,14 +149,15 @@ export function encodeDataAsync(
 export function encodeNativeBlockAsync(
   columns: Record<string, Column<unknown>>,
   compression: CompressionMethod,
+  server?: ServerVersion,
 ): Promise<Uint8Array> {
-  return framedAsync(new Uint8Array(0), columns, {}, compression);
+  return framedAsync(new Uint8Array(0), columns, { server }, compression);
 }
 
 function framedAsync(
   head: Uint8Array,
   columns: Record<string, Column<unknown>>,
-  opts: { blockInfo?: boolean; customSerialization?: boolean },
+  opts: BlockEncodeOptions,
   compression: CompressionMethod,
 ): Promise<Uint8Array> {
   const block = new ByteWriter();
