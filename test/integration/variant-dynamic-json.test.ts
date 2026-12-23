@@ -76,6 +76,55 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
     ]);
   });
 
+  it("round-trips geo and time members of a Variant and a Dynamic", async () => {
+    const conn = await open();
+    const ring = [
+      [1.5, -2],
+      [3, 4],
+    ];
+    const at = new Date("2024-02-03T04:05:06.789Z");
+    const members: [type: string, value: unknown][] = [
+      ["Point", [1.5, -2]],
+      ["Ring", ring],
+      ["LineString", ring.slice(1)],
+      ["MultiLineString", [ring, []]],
+      ["Polygon", [ring, [[0, 1]]]],
+      ["MultiPolygon", [[ring], [[[5, 6]]]]],
+      ["Array(Point)", ring],
+      ["Tuple(Float64, Float64)", [7, 8]],
+      ["Date", new Date("2024-02-03T00:00:00Z")],
+      ["DateTime('UTC')", new Date("2024-02-03T04:05:06Z")],
+      ["DateTime64(3, 'UTC')", at],
+      ["Bool", true],
+      ["Int64", 1n],
+    ];
+    // Each type twice, the second time in another order.
+    const values = [...members, ...[...members].reverse()].map(([type, value]) => ({
+      type,
+      value,
+    }));
+    const t = `chconn_ts_geo_members_${transport}`;
+    for (const type of [`Variant(${members.map(([m]) => m).join(", ")})`, "Dynamic"]) {
+      await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+      await conn.exec(`CREATE TABLE ${t} (id UInt8, v ${type}) ENGINE = Memory`, {
+        settings: { allow_suspicious_variant_types: 1 },
+      });
+      await conn.insert(`INSERT INTO ${t}`, {
+        id: col("UInt8", [...values.keys()]),
+        v: col(type, values),
+      });
+      const name = type === "Dynamic" ? "dynamicType(v)" : "toString(variantType(v))";
+      expect(await rows(conn, `SELECT v, ${name} FROM ${t} ORDER BY id`)).toEqual(
+        values.map((v) => [v, v.type]),
+      );
+      // The server's own reading of a member, not only this client's.
+      expect(
+        await rows(conn, `SELECT toString(v) FROM ${t} WHERE id IN (1, 4) ORDER BY id`),
+      ).toEqual([["[(1.5,-2),(3,4)]"], ["[[(1.5,-2),(3,4)],[(0,1)]]"]]);
+    }
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
   it("selects Dynamic, with values in the shared variant", async () => {
     const conn = await open();
     const t = `chconn_ts_dynamic_shared_${transport}`;
