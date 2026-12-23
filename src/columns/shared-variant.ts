@@ -437,6 +437,17 @@ interface Gather {
   data(w: ByteWriter): void;
 }
 
+const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** The text of `b`, or undefined when it is not UTF-8. */
+function utf8(b: Uint8Array): string | undefined {
+  try {
+    return strict.decode(b);
+  } catch {
+    return undefined;
+  }
+}
+
 const u64 = (w: ByteWriter, n: number): void => w.u64(BigInt(n));
 
 /** A type whose binary value is one Native row: the value's own bytes. */
@@ -765,11 +776,15 @@ function dynamic(depth: number): Gather {
   };
 }
 
-/** JSON in the V1 serialization: typed paths, a Dynamic per other path, empty shared data. */
+/**
+ * JSON in the V1 serialization: typed paths, a Dynamic per other path, and in shared data the paths
+ * that are not UTF-8, whose text another path can have.
+ */
 function json(t: TypeNode, depth: number, b: Budget): Gather {
   const typedNodes = jsonTyped(t);
   const typed = new Map([...typedNodes].map(([p, n]) => [p, gatherOf(n, depth + 1, b)]));
   const dynamicPaths = new Map<string, Gather>();
+  const shared = { ends: offsetsOf(), keys: [] as Uint8Array[], values: [] as Uint8Array[] };
   let rows = 0;
   /** Ends a row: a default for each path it lacks, spent from `b` unless the caller spent them. */
   const end = (seen: Set<string>, b?: Budget): void => {
@@ -778,6 +793,7 @@ function json(t: TypeNode, depth: number, b: Budget): Gather {
       if (b !== undefined) spend(b, g.width());
       g.addDefault();
     }
+    shared.ends.ends.push(shared.keys.length);
     rows++;
   };
   const sortedTyped = () => [...typed.keys()].sort(byName);
@@ -791,7 +807,15 @@ function json(t: TypeNode, depth: number, b: Budget): Gather {
     add(r, b) {
       const seen = new Set<string>();
       for (let n = r.uvarint(); n > 0; n--) {
-        const path = r.string();
+        const bytes = r.stringBytes();
+        const path = utf8(bytes);
+        if (path === undefined) {
+          shared.keys.push(bytes);
+          const start = r.offset;
+          dynamic(depth).add(r, b);
+          shared.values.push(r.buffer.slice(start, r.offset));
+          continue;
+        }
         seen.add(path);
         let g = typed.get(path) ?? dynamicPaths.get(path);
         if (g === undefined) {
@@ -817,7 +841,13 @@ function json(t: TypeNode, depth: number, b: Budget): Gather {
     data(w) {
       for (const p of sortedTyped()) typed.get(p)?.data(w);
       for (const p of sortedDynamic()) dynamicPaths.get(p)?.data(w);
-      for (let i = 0; i < rows; i++) u64(w, 0); // no shared data
+      shared.ends.data(w);
+      for (const strings of [shared.keys, shared.values]) {
+        for (const s of strings) {
+          w.uvarint(s.length);
+          w.bytes(s);
+        }
+      }
     },
   };
 }

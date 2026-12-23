@@ -507,6 +507,45 @@ describe("Variant, Dynamic and JSON", () => {
     );
   });
 
+  it("print JSON keys that are not UTF-8 and read as the same text apart", () => {
+    // As ClickHouse 26.8 prints them, but for the bytes, which are U+FFFD in a string.
+    const inShared = (paths: number[][]): number[] => [
+      ...[0x30, 0, 0, 0x20, 0, 0, 0, paths.length], // JSON(max_dynamic_paths=0)
+      ...paths.flatMap((p, i) => [p.length, ...p, 0x01, i]), // UInt8
+    ];
+    const cases: [paths: number[][], want: string][] = [
+      [[[0xfe], [0xff]], '{"\uFFFD":0,"\uFFFD":1}'],
+      [
+        [
+          [0xfe, 0x2e, 0x61],
+          [0xfe, 0x2e, 0x63],
+          [0xff, 0x2e, 0x62],
+        ],
+        '{"\uFFFD":{"a":0,"c":1},"\uFFFD":{"b":2}}',
+      ],
+      [[[0x61, 0x2e, 0x62], [0x61, 0x2e, 0x63], [0xff]], '{"a":{"b":0,"c":1},"\uFFFD":2}'],
+    ];
+    for (const [paths, want] of cases) {
+      const value = inShared(paths);
+      const list = [0x1e, ...value.slice(0, 7), 2, ...value.slice(7), ...value.slice(7)];
+      for (const v of [true, false]) {
+        expect(compile(sharedDynamic(value), DEFAULTS, v).compact(0)).toBe(want);
+        expect(compile(sharedDynamic(list), DEFAULTS, v).compact(0)).toBe(`[${want},${want}]`);
+      }
+      // The same paths in a JSON column's own shared data.
+      const j = createColumn("JSON(max_dynamic_paths=0)");
+      const u64 = [paths.length, 0, 0, 0, 0, 0, 0, 0];
+      const keys = paths.flatMap((p) => [p.length, ...p]);
+      const values = paths.flatMap((_, i) => [2, 0x01, i]);
+      const r = new ByteReader(
+        new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...u64, ...keys, ...values]),
+      );
+      j.readPrefix(r);
+      j.decode(r, 1);
+      expect(compile(j, DEFAULTS, false).compact(0)).toBe(want);
+    }
+  });
+
   it("print a JSON path's %2E as a dot with json_type_escape_dots_in_keys", () => {
     const j = new JsonColumn();
     j.append({ "a%2Eb": 1, x: { "y%2Ez": 2 }, "c%2e": 3 });

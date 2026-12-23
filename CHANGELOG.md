@@ -19,6 +19,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 - An array of `[key, value]` pairs for a `Map` that has a key twice is a RangeError: both were stored, and reading gave only the last.
 - The type name of an `EnumColumn` lists its values by number, as the server does. In a `Variant` or `Dynamic` with two Enums written in another order, an insert over HTTP stored the values of one as the other's.
 - `Date32Column` takes any date, as `DateTime64Column` does: one outside 1900 to 2299 was a RangeError, though the server stores and returns it exactly. Before 26.7 the server prints such a `Date32` as `2299-12-31`.
+- `chconn/compat` over TCP prints `JSON` keys that are not valid UTF-8 and read as the same text apart, as the server does; the objects below them were merged, and in a shared `JSON` value one of the values was lost.
 - `chconn/compat` over TCP prints a `Date32` or `DateTime64` outside the years 0000 to 9999 as the first or last date of those, as the server does (it printed `0NaN-NaN-NaN` or `10000-01-01`), and one in the years 0 to 99 with a timezone in its own century.
 - The flattened Dynamic/JSON serialization (`output_format_native_use_flattened_dynamic_and_json_serialization`) and JSON as a string (`output_format_native_write_json_as_string`) throw `DecodeError` naming the setting.
 - A TCP insert the server refuses after failing to read its data no longer leaves a closed connection idle (a pool would hand it out again): a ping after the exception tells a closed connection from a usable one.

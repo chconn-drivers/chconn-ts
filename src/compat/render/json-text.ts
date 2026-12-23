@@ -844,8 +844,11 @@ function shared(c: SharedVariantColumn, d: JsonOutputDefaults, v: boolean): Rend
 
 const encoder = new TextEncoder();
 
-/** One JSON row as a tree: each key a leaf (renderer, row) or an object, in print order. */
-type JsonTree = [key: string, node: JsonTree | [Renderer, number]][];
+/**
+ * One JSON row as a tree: each key, with its bytes, a leaf (renderer, row) or an object, in print
+ * order.
+ */
+type JsonTree = [key: string, node: JsonTree | [Renderer, number], bytes: Uint8Array][];
 
 /**
  * JSON prints every path of a row (typed paths always, NULL as null; dynamic paths and shared data
@@ -868,12 +871,12 @@ function json(c: JsonColumn, d: JsonOutputDefaults, v: boolean): Renderer {
     return d.escapeDotsInKeys ? k.replaceAll("%2E", ".") : k;
   };
   /** A path's keys: its bytes split at each dot (a byte no multi-byte character holds). */
-  const segments = (b: Uint8Array): string[] => {
-    const out: string[] = [];
+  const segments = (b: Uint8Array): Uint8Array[] => {
+    const out: Uint8Array[] = [];
     let from = 0;
     for (let i = 0; i <= b.length; i++) {
       if (i === b.length || b[i] === 0x2e) {
-        out.push(keyText(b.subarray(from, i)));
+        out.push(b.subarray(from, i));
         from = i + 1;
       }
     }
@@ -897,15 +900,18 @@ function json(c: JsonColumn, d: JsonOutputDefaults, v: boolean): Renderer {
       let cur = root;
       for (let i = 0; i < parts.length - 1; i++) {
         const last = cur[cur.length - 1];
-        if (last !== undefined && last[0] === parts[i] && !isLeaf(last[1])) {
+        const part = parts[i] as Uint8Array;
+        // Keys that are not UTF-8 can have the same text.
+        if (last !== undefined && byBytes(last[2], part) === 0 && !isLeaf(last[1])) {
           cur = last[1] as JsonTree;
         } else {
           const next: JsonTree = [];
-          cur.push([parts[i] as string, next]);
+          cur.push([keyText(part), next, part]);
           cur = next;
         }
       }
-      cur.push([parts[parts.length - 1] as string, [r, at]]);
+      const key = parts[parts.length - 1] as Uint8Array;
+      cur.push([keyText(key), [r, at], key]);
     }
     return root;
   };
