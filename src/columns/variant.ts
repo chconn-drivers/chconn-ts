@@ -80,10 +80,12 @@ export class VariantColumn implements Column<VariantValue | null> {
   private pos = new Uint32Array(0);
   private len = 0;
   /**
-   * @internal The index in `cols` of each variant as the blocks to be read number them, if they do
-   * otherwise: decodeBlock sets it for each block (see readAs).
+   * The index in `cols` of each variant as the block that the column was made for numbers them, if
+   * it does otherwise. Its prefix takes it: any other block has the column's order.
    */
-  sent: number[] | undefined;
+  private sent: number[] | undefined;
+  /** `sent` for the data after the prefix read last; `reset` comes between the two in an Array. */
+  private reading: number[] | undefined;
 
   /**
    * `sent` (internal) are the type names of the variants as data to be read has them: its order is
@@ -245,12 +247,15 @@ export class VariantColumn implements Column<VariantValue | null> {
 
   reset(): void {
     this.len = 0;
+    this.sent = undefined;
     for (const c of this.cols) c.reset();
   }
 
   /** @internal */
   readPrefix(r: ByteReader): void {
     const begin = r.offset;
+    this.reading = this.sent;
+    this.sent = undefined;
     try {
       const mode = r.u64();
       if (mode !== BASIC_MODE) {
@@ -288,7 +293,7 @@ export class VariantColumn implements Column<VariantValue | null> {
       this.sentCols().forEach((c, d) => {
         c.decode(r, counts[d] as number);
       });
-      const sent = this.sent;
+      const sent = this.reading;
       // 255 (NULL) has no entry.
       this.disc = sent === undefined ? src.slice() : src.map((d) => sent[d] ?? d);
       this.pos = pos;
@@ -307,7 +312,7 @@ export class VariantColumn implements Column<VariantValue | null> {
   }
 
   private sentCols(): Column<unknown>[] {
-    return this.sent?.map((d) => this.cols[d] as Column<unknown>) ?? this.cols;
+    return this.reading?.map((d) => this.cols[d] as Column<unknown>) ?? this.cols;
   }
 
   private checkIndex(i: number): void {

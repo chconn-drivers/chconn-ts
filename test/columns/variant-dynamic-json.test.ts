@@ -1286,7 +1286,7 @@ describe("Variant, Dynamic and JSON edge cases", () => {
       );
     });
 
-    // Each block has its own order, however often it is tried and whatever was read before.
+    // Only the columns made for a block take its order, and only for that block.
     it.each<[type: string, prefix: number[], start: number[], end: number[], row: unknown]>([
       ["V", u64(0), [], [], rows[0]],
       ["Tuple(V, UInt16)", u64(0), [], [42, 0], [rows[0], 42]],
@@ -1300,7 +1300,7 @@ describe("Variant, Dynamic and JSON edge cases", () => {
         [42, ...u64(0)],
         { a: [rows[0], 42] },
       ],
-    ])("in blocks of either order read into one column: %s", (t, prefix, start, end, row) => {
+    ])("of the block that a column was made for: %s", (t, prefix, start, end, row) => {
       const type = t.replace("V", `Variant(${sb}, ${sa})`);
       const old = t.replace("V", `Variant(${ea}, ${eb})`);
       const bytes = (name: string, data: number[], rows = 1): number[] => [
@@ -1310,37 +1310,40 @@ describe("Variant, Dynamic and JSON edge cases", () => {
         ...data,
       ];
       const sent = bytes(old, [...prefix, ...start, 0, 1, ...end]);
+      const sorted = t.replace("V", `Variant(${sa}, ${sb})`);
       const own = bytes(type, [...prefix, ...start, 1, 1, ...end]);
-      const into = [createColumn(type)];
-      for (const b of [sent, own, bytes(old, [], 0), own, sent, sent]) {
-        for (let n = b.length - 12; b[1] === 1 && n < b.length; n++) {
-          const part = new ByteReader(new Uint8Array(b.slice(0, n)));
-          expect(() => decodeBlock(part, into)).toThrow(NeedMoreData);
-        }
-        const c = decodeBlock(new ByteReader(new Uint8Array(b)), into).columns[0];
-        if (c?.length) expect(c.at(0)).toEqual(row);
+      const decode = (b: number[], into?: Column<unknown>[]): Column<unknown>[] => [
+        ...decodeBlock(new ByteReader(new Uint8Array(b)), into).columns,
+      ];
+      // Tried again until all of it is there.
+      for (let n = sent.length - 12; n < sent.length; n++) {
+        expect(() => decode(sent.slice(0, n))).toThrow(NeedMoreData);
       }
-      // The columns of a block, an empty one too, as those of the next.
-      for (const first of [sent, bytes(old, [], 0)]) {
-        const { columns } = decodeBlock(new ByteReader(new Uint8Array(first)));
-        for (const b of [own, sent]) {
-          const c = decodeBlock(new ByteReader(new Uint8Array(b)), columns).columns[0];
-          expect(c?.at(0)).toEqual(row);
-        }
+      expect(decode(sent)[0]?.at(0)).toEqual(row);
+      for (const into of [[createColumn(type)], decode(sent), decode(bytes(old, [], 0))]) {
+        expect(decode(own, into)[0]?.at(0)).toEqual(row);
+        expect(() => decode(sent, into)).toThrow(`has type ${sorted}, expected ${type}`);
+        expect(decode(own, into)[0]?.at(0)).toEqual(row);
+      }
+      // Without a block's header, a column reads what it writes.
+      for (const c of [...decode(sent), ...decode(bytes(old, [], 0)), createSentColumn(old)]) {
+        c.reset();
+        c.append(row);
+        const w = new ByteWriter();
+        c.writePrefix(w);
+        c.encode(w);
+        c.reset();
+        const r = new ByteReader(w.finish());
+        c.readPrefix(r);
+        c.decode(r, 1);
+        expect(c.at(0)).toEqual(row);
       }
     });
 
-    it("an empty Array does not end the order of its block's column", () => {
-      const c = createSentColumn(`Array(Variant(${ea}, ${eb}))`);
-      for (const [data, want] of [
-        [u64(0), []],
-        [[...u64(1), 0, 1], [rows[0]]],
-      ] as const) {
-        const r = new ByteReader(new Uint8Array([...u64(0), ...data]));
-        c.readPrefix(r);
-        c.decode(r, 1);
-        expect(c.at(0)).toEqual(want);
-      }
+    it("an empty Array of the block, and rows appended", () => {
+      const type = `Array(Variant(${ea}, ${eb}))`;
+      const c = read(block(type, [...u64(0), ...u64(0), ...u64(1), 0, 1], 2));
+      expect(all(c)).toEqual([[], [rows[0]]]);
       // What is written has the order of its name.
       c.reset();
       c.append(rows);

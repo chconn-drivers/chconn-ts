@@ -1,6 +1,5 @@
 import type { Column } from "../columns/column.js";
 import { createSentColumn } from "../columns/factory.js";
-import { readAs } from "../columns/sent-order.js";
 import { formatType, parseType, sortEnums } from "../columns/type-parser.js";
 import { ChconnError, DecodeError, NeedMoreData } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
@@ -119,15 +118,13 @@ export function decodeBlock(
         col = into[i] as Column<unknown>;
         if (type !== col.type) {
           const canonical = wire(() => formatType(sortEnums(parseType(type))));
-          // The variants of a Variant may be in another order by the names sent.
-          const sent = type.includes("Variant(") ? wire(() => createSentColumn(type)) : undefined;
-          if (canonical !== col.type && sent?.type !== col.type) {
+          // Also one that names an Enum so that its Variant has another order.
+          if (canonical !== col.type) {
             throw new DecodeError(
               `column ${JSON.stringify(name)} has type ${canonical}, expected ${col.type}`,
             );
           }
-          readAs(col, sent);
-        } else readAs(col);
+        }
       }
       // ClickHouse writes no data, not even serialization prefixes, for a 0-row block.
       if (rows === 0) col.reset();
