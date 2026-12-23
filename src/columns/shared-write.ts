@@ -15,10 +15,18 @@ import {
   isTooDeepAt,
   SharedVariantColumn,
   SIMPLE_TAGS,
+  UINT64_FIELD,
 } from "./shared-variant.js";
+import { SimpleAggregateFunctionColumn } from "./simple-aggregate.js";
 import { StringColumn } from "./string.js";
 import { TupleColumn } from "./tuple.js";
-import { formatType, MAX_TYPE_DEPTH, parseType, type TypeArg, type TypeNode } from "./type-parser.js";
+import {
+  formatType,
+  MAX_TYPE_DEPTH,
+  parseType,
+  type TypeArg,
+  type TypeNode,
+} from "./type-parser.js";
 import { VariantColumn } from "./variant.js";
 
 // The writing side of shared-variant.ts, for a column of any type: a row's binary value is made of
@@ -129,6 +137,21 @@ function writeType(w: ByteWriter, t: TypeNode, depth: number): void {
       }
       return;
     }
+    case "SimpleAggregateFunction": {
+      const fn = args[0];
+      if (fn?.kind !== "type") break;
+      w.u8(0x2e);
+      w.string(fn.node.name);
+      w.uvarint(fn.node.args.length);
+      for (const a of fn.node.args) {
+        if (a.kind !== "number" || a.value < 0) throw new UnsupportedTypeError(formatType(t));
+        w.u8(UINT64_FIELD);
+        w.uvarint(a.value);
+      }
+      w.uvarint(1);
+      inner(args[1]);
+      return;
+    }
     case "Dynamic":
       w.u8(0x2b);
       w.u8(settingOf(args, "max_types", 32));
@@ -200,6 +223,7 @@ function rowWriter(c: Column<unknown>, depth: number): WriteRow {
       if (!nullable || key !== 0) inner(w, key);
     };
   }
+  if (c instanceof SimpleAggregateFunctionColumn) return of(c.inner);
   if (c instanceof ArrayColumn) return elements(c.offsets, of(c.inner));
   if (c instanceof MapColumn) {
     const key = of(c.keyColumn);
@@ -285,7 +309,7 @@ export function sharedValueWriter(d: DynamicColumn, depth = 1): WriteRow {
   const { variants, discriminators: disc, positions: pos } = d.variant;
   const writers = variants.map((c): WriteRow => {
     // Already such bytes.
-    if (c instanceof SharedVariantColumn) 
+    if (c instanceof SharedVariantColumn)
       return (w, row) => sharedValue(w, c.inner.bytesAt(row), depth);
     if (c.length === 0) return () => {};
     const t = new ByteWriter();

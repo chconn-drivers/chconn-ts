@@ -13,6 +13,7 @@ import {
   sharedScratchSize,
   sharedValueColumn,
 } from "../../src/columns/shared-variant.js";
+import { sharedValueWriter } from "../../src/columns/shared-write.js";
 import { StringColumn } from "../../src/columns/string.js";
 import { formatType, parseType } from "../../src/columns/type-parser.js";
 import { VariantColumn, type VariantValue } from "../../src/columns/variant.js";
@@ -684,6 +685,10 @@ describe("JsonColumn", () => {
       ["IntervalDay", 3n],
       ["Time64(6)", -5n],
       ["UUID", "00000000-0000-0000-0000-000000000001"],
+      ["SimpleAggregateFunction(sum, UInt64)", 3n],
+      ["Array(SimpleAggregateFunction(groupUniqArrayArray(300), Array(UInt8)))", [[1, 2]]],
+      ["SimpleAggregateFunction(max, Tuple(Nothing, Nullable(Int8)))", [null, 5]],
+      ["JSON(x SimpleAggregateFunction(sum, UInt8))", { x: 3 }],
       ["JSON(max_dynamic_paths=2, a UInt8, SKIP s, SKIP REGEXP '^r')", { a: 1, b: { c: "x" } }],
     ];
     const type = "JSON(max_dynamic_paths=0)";
@@ -979,6 +984,38 @@ describe("JsonColumn", () => {
       [4, /version 4/],
     ] as const) {
       expect(() => new JsonColumn().readPrefix(new ByteReader(new Uint8Array(u64(v))))).toThrow(re);
+    }
+  });
+});
+
+describe("SimpleAggregateFunction as a shared value", () => {
+  // hex(formatRow('RowBinary', <value>::Dynamic(max_types=0))) of ClickHouse 26.8, without the
+  // String length formatRow has none of.
+  it.each<[hex: string, type: string, value: unknown]>([
+    ["2E0373756D0001040300000000000000", "SimpleAggregateFunction(sum, UInt64)", 3n],
+    [
+      "2E1367726F7570556E69714172726179417272617901010A011E01020102",
+      "SimpleAggregateFunction(groupUniqArrayArray(10), Array(UInt8))",
+      [1, 2],
+    ],
+    ["1E2E0373756D000104010300000000000000", "Array(SimpleAggregateFunction(sum, UInt64))", [3n]],
+  ])("%s", (hex, type, value) => {
+    const b = Uint8Array.from(Buffer.from(hex, "hex"));
+    expect(decodeSharedValue(b)).toEqual({ type, value });
+    expect(sharedValueColumn(b)?.type).toBe(type);
+    expect(sharedValueColumn(b)?.at(0)).toEqual(value);
+    const d = new DynamicColumn();
+    d.append({ type, value });
+    const w = new ByteWriter();
+    sharedValueWriter(d)(w, 0);
+    expect(w.finish()).toEqual(b);
+  });
+
+  it("refuses a parameter that is not a UInt64, and more than one argument type", () => {
+    for (const hex of ["2E0373756D0102020104", "2E0373756D00020404"]) {
+      expect(() => decodeSharedValue(Uint8Array.from(Buffer.from(hex, "hex")))).toThrow(
+        UnsupportedTypeError,
+      );
     }
   });
 });

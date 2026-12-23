@@ -502,6 +502,56 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
     }
   });
 
+  it("reads and writes a SimpleAggregateFunction as a shared value", async () => {
+    const conn = await open();
+    const uniq = "SimpleAggregateFunction(groupUniqArrayArray(300), Array(UInt8))";
+    const sum = "SimpleAggregateFunction(sum, UInt64)";
+    const read = await rows(
+      conn,
+      `SELECT CAST(CAST(3 AS ${sum}) AS Dynamic(max_types=0)), CAST(CAST([5] AS ${uniq}) AS Dynamic(max_types=0))`,
+    );
+    expect(read).toEqual([
+      [
+        { type: sum, value: 3n },
+        { type: uniq, value: [5] },
+      ],
+    ]);
+    // Paths read as the server would send them, past the limit of the type they are written in.
+    const w = new ByteWriter();
+    w.u64(0n);
+    w.uvarint(2);
+    w.uvarint(2);
+    w.string("a");
+    w.string("b");
+    const paths = [col("Dynamic", [read[0]?.[0]]), col("Dynamic", [read[0]?.[1]])];
+    for (const c of paths) c.writePrefix(w);
+    for (const c of paths) c.encode(w);
+    w.u64(0n);
+    const j = createColumn("JSON(max_dynamic_paths=0)");
+    const r = new ByteReader(w.finish().slice());
+    j.readPrefix(r);
+    j.decode(r, 1);
+    const t = `chconn_ts_json_simple_aggregate_${transport}`;
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    await conn.exec(
+      `CREATE TABLE ${t} (j JSON(max_dynamic_paths=0)) ENGINE = MergeTree ORDER BY ()`,
+    );
+    await conn.insert(`INSERT INTO ${t} VALUES`, { j });
+    expect(
+      await rows(conn, `SELECT j, JSONAllPathsWithTypes(j), JSONSharedDataPaths(j) FROM ${t}`),
+    ).toEqual([
+      [
+        { a: 3n, b: [5] },
+        new Map([
+          ["a", sum],
+          ["b", uniq],
+        ]),
+        ["a", "b"],
+      ],
+    ]);
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
   for (const engine of ["Memory", "MergeTree ORDER BY id"]) {
     it.each([0, 1, 3, 1024])(
       `inserts blocks with more JSON paths than max_dynamic_paths=%i into ${engine}`,
