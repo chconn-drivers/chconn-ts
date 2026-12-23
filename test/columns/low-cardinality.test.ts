@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { createColumn } from "../../src/columns/factory.js";
 import { LowCardinalityColumn } from "../../src/columns/low-cardinality.js";
@@ -378,5 +379,17 @@ it("LowCardinality refuses an invalid Date, also after it read a date that a Dat
     const c = readKeys(inner, [read]);
     expect(() => c.append(new Date(Number.NaN)), inner).toThrow("invalid Date");
     expect([c.length, c.dictionary.length]).toEqual([1, 1]);
+  }
+});
+
+it("LowCardinality takes the bytes and the Date of another realm, as its dictionary does", () => {
+  for (const [inner, code, own] of [
+    ["FixedString(2)", "Uint8Array.of(3, 4)", Uint8Array.of(3, 4)],
+    ["DateTime", "new Date(5000)", new Date(5000)],
+  ] as const) {
+    const c = createColumn(`LowCardinality(${inner})`) as LowCardinalityColumn<unknown>;
+    for (const v of [own, runInNewContext(code), own]) c.append(v);
+    expect([...c.indices], inner).toEqual([0, 0, 0]);
+    expect(c.at(1), inner).toEqual(own);
   }
 });

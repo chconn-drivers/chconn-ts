@@ -3,6 +3,7 @@ import type { ByteReader, ByteWriter } from "../internal/bytes.js";
 import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
 import { SimpleAggregateFunctionColumn } from "./simple-aggregate.js";
+import { isForeignBytes } from "./string.js";
 
 const KEYS_SERIALIZATION_VERSION = 1n;
 const NEED_GLOBAL_DICTIONARY = 1 << 8;
@@ -23,8 +24,9 @@ function dedupeKey(v: unknown, type: string): string | number | bigint | boolean
     case "boolean":
       return v;
   }
-  if (v instanceof Date) return v.getTime();
-  if (v instanceof Uint8Array) {
+  // Those of another realm (`node:vm`, an iframe) too, as DateTime and FixedString take them.
+  if (typeof (v as Date | null)?.getTime === "function") return (v as Date).getTime();
+  if (v instanceof Uint8Array || isForeignBytes(v)) {
     let s = "";
     for (let i = 0; i < v.length; i += 8192) {
       s += String.fromCharCode(...v.subarray(i, i + 8192));

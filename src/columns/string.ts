@@ -416,8 +416,8 @@ function isAscii(b: Uint8Array): boolean {
   return true;
 }
 
-/** A Uint8Array of another realm (`node:vm`, an iframe), whose class is not this one's. */
-const isForeignBytes = (v: unknown): boolean =>
+/** @internal A Uint8Array of another realm (`node:vm`, an iframe), whose class is not this one's. */
+export const isForeignBytes = (v: unknown): v is Uint8Array =>
   ArrayBuffer.isView(v) && (v as Uint8Array)[Symbol.toStringTag] === "Uint8Array";
 
 /** FixedString(N): N bytes per row, stored contiguously. */
