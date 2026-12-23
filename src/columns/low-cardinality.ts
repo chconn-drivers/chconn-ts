@@ -13,7 +13,7 @@ const WRITE_FLAGS = HAS_ADDITIONAL_KEYS | (1 << 10);
 const INDEX_BYTES = [1, 2, 4, 8] as const;
 const encoder = new TextEncoder();
 
-/** The key of -0 in a column of floats: a Map takes it for 0. */
+/** The key of -0 in a column of floats: a Map takes it for 0. The server makes both 0; `at` does not. */
 const NEGATIVE_ZERO = Symbol("-0");
 
 /** Map key for deduplicating dictionary values. */
