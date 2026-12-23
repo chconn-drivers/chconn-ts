@@ -25,7 +25,9 @@ function dedupeKey(v: unknown, type: string): string | number | bigint | boolean
       return v;
   }
   // Those of another realm (`node:vm`, an iframe) too, as DateTime and FixedString take them.
-  if (typeof (v as Date | null)?.getTime === "function") return (v as Date).getTime();
+  const ms: unknown =
+    typeof (v as Date | null)?.getTime === "function" ? (v as Date).getTime() : undefined;
+  if (typeof ms === "number") return ms;
   if (v instanceof Uint8Array || isForeignBytes(v)) {
     let s = "";
     for (let i = 0; i < v.length; i += 8192) {

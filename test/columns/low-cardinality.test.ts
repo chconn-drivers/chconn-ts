@@ -393,3 +393,10 @@ it("LowCardinality takes the bytes and the Date of another realm, as its diction
     expect(c.at(1), inner).toEqual(own);
   }
 });
+
+it("LowCardinality refuses an object whose getTime() gives no number", () => {
+  const c = createColumn("LowCardinality(FixedString(3))") as LowCardinalityColumn<unknown>;
+  c.append(new TextEncoder().encode("abc"));
+  expect(() => c.append({ getTime: () => "abc" })).toThrow(/is not a valid/);
+  expect(c.length).toBe(1);
+});
