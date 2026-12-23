@@ -225,3 +225,52 @@ it("an Array of a LowCardinality(Float32) forgets the keys of a refused row", ()
   c.append([2.2, 1.1]);
   expect(all(c)).toEqual([[Math.fround(2.2), Math.fround(1.1)]]);
 });
+
+it.each<[type: string, value: Map<unknown, unknown>, key: string]>([
+  [
+    "Map(Float32, UInt8)",
+    new Map([
+      [1, 7],
+      [1 + 2 ** -24, 8],
+    ]),
+    "1",
+  ],
+  [
+    "Map(BFloat16, UInt8)",
+    new Map([
+      [1.09375, 7],
+      [1.1, 8],
+    ]),
+    "1.09375",
+  ],
+  [
+    "Map(IPv6, UInt8)",
+    new Map([
+      ["::1", 7],
+      ["0::1", 8],
+    ]),
+    '"::1"',
+  ],
+  [
+    "Map(Enum8('a' = 1), UInt8)",
+    new Map<unknown, number>([
+      ["a", 7],
+      [1, 8],
+    ]),
+    '"a"',
+  ],
+  [
+    "Map(LowCardinality(Float32), UInt8)",
+    new Map([
+      [1, 7],
+      [1 + 2 ** -24, 8],
+    ]),
+    "1",
+  ],
+])("a %s refuses two keys that it stores as one", (type, value, key) => {
+  const c = createColumn(type);
+  c.append(new Map([...value].slice(0, 1)));
+  const before = bytesOf(c);
+  expect(() => c.append(value)).toThrow(`${type} has the key ${key} twice (row 1)`);
+  expect(bytesOf(c)).toEqual(before);
+});

@@ -12,16 +12,24 @@ function isPairs(v: unknown): boolean {
   );
 }
 
+/**
+ * Key types of which two keys of a Map stay two: they store each as given, or are read as objects
+ * (a Date), which a Map keeps apart.
+ */
+const EXACT_KEYS = /^(?:LowCardinality\()?(?:String|FixedString|U?Int\d+|Bool|Date)/;
+
 /** Map(K, V): offsets, then the keys column, then the values column. */
 export class MapColumn<K, V> implements Column<Map<K, V>> {
   readonly type: string;
   readonly keyColumn: Column<K>;
   readonly valueColumn: Column<V>;
   private readonly offs = new Offsets();
+  private readonly exactKeys: boolean;
 
   constructor(keys: Column<K>, values: Column<V>) {
     this.keyColumn = keys;
     this.valueColumn = values;
+    this.exactKeys = EXACT_KEYS.test(keys.type);
     this.type = `Map(${keys.type}, ${values.type})`;
   }
 
@@ -53,7 +61,7 @@ export class MapColumn<K, V> implements Column<Map<K, V>> {
         this.keyColumn.append(k);
         this.valueColumn.append(v);
       }
-      if (!(value instanceof Map)) this.checkKeys(before);
+      if (!this.exactKeys || !(value instanceof Map)) this.checkKeys(before);
     } catch (e) {
       this.keyColumn.truncate(before);
       this.valueColumn.truncate(before);
