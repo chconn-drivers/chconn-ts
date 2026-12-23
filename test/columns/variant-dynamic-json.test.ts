@@ -15,7 +15,7 @@ import {
 } from "../../src/columns/shared-variant.js";
 import { StringColumn } from "../../src/columns/string.js";
 import { formatType, parseType } from "../../src/columns/type-parser.js";
-import { VariantColumn } from "../../src/columns/variant.js";
+import { VariantColumn, type VariantValue } from "../../src/columns/variant.js";
 import { DecodeError, UnsupportedTypeError } from "../../src/errors.js";
 import { NativeReader, NativeWriter } from "../../src/format/index.js";
 import { ByteReader, ByteWriter } from "../../src/internal/bytes.js";
@@ -714,6 +714,54 @@ describe("JsonColumn", () => {
       expect(decodeSharedValue(b)?.type).toBe(t);
       expect(sharedValueColumn(b)?.type).toBe(t);
     });
+  });
+
+  it("refuses to move a value to shared data that is then nested deeper than it reads", () => {
+    const wrap = (n: number, type: string, value: unknown): VariantValue => {
+      let v = value;
+      for (let i = 0; i < n; i++) v = [v];
+      return { type: `${"Array(".repeat(n)}${type}${")".repeat(n)}`, value: v };
+    };
+    /** A block with `value` at path b, read by a type that has room for path a only. */
+    const over = (value: VariantValue): JsonColumn => {
+      const d = new DynamicColumn();
+      d.append(value);
+      const w = new ByteWriter();
+      w.bytes(new Uint8Array([...u64(0), 2, 2, ...str("a"), ...str("b")]));
+      const a = new DynamicColumn();
+      a.append({ type: "Bool", value: true });
+      for (const c of [a, d]) c.writePrefix(w);
+      for (const c of [a, d]) c.encode(w);
+      w.bytes(new Uint8Array(8));
+      const c = createColumn("JSON(max_dynamic_paths=1)") as JsonColumn;
+      const r = new ByteReader(w.finish().slice());
+      c.readPrefix(r);
+      c.decode(r, 1);
+      return c;
+    };
+    const uint8 = { type: "UInt8", value: 1 };
+    // Values already in binary form, one level (and two bytes) for each array.
+    const shared = (n: number) => wrap(n, "UInt8", 1);
+    for (const [name, make, most] of [
+      ["Dynamic", (n: number) => wrap(n, "Dynamic", uint8), 62],
+      ["JSON", (n: number) => wrap(n, "JSON", { x: 1n }), 62],
+      ["shared variant", (n: number) => wrap(n, "Dynamic(max_types=0)", shared(20)), 42],
+      ["shared data", (n: number) => wrap(n, "JSON(max_dynamic_paths=0)", { x: [[1n]] }), 60],
+    ] as const) {
+      const c = over(make(most));
+      const { out } = roundTrip(c);
+      expect(all(out), name).toEqual(all(c));
+      const b = ((out as JsonColumn).sharedData.valueColumn as StringColumn).bytesAt(0);
+      expect(sharedValueColumn(b)?.at(0), name).toEqual(make(most).value);
+
+      const deeper = over(make(most + 1));
+      const before = all(deeper);
+      const error = new RangeError(
+        'path "b" does not fit max_dynamic_paths, and in shared data its value would be nested deeper than 64 levels',
+      );
+      expect(() => deeper.writePrefix(new ByteWriter()), name).toThrow(error);
+      expect(all(deeper), name).toEqual(before);
+    }
   });
 
   it("keeps nothing of a row refused half-way in the rows after it", () => {

@@ -772,7 +772,7 @@ function json(t: TypeNode, depth: number, b: Budget): Gather {
         seen.add(path);
         let g = typed.get(path) ?? dynamicPaths.get(path);
         if (g === undefined) {
-          g = dynamic(depth + 1);
+          g = dynamic(depth);
           spend(b, rows);
           for (let i = 0; i < rows; i++) g.addDefault();
           dynamicPaths.set(path, g);
@@ -807,6 +807,21 @@ function json(t: TypeNode, depth: number, b: Budget): Gather {
 export function decodeSharedValue(b: Uint8Array): VariantValue | null {
   if (b.length === 0) return null;
   return truncated(() => readShared(new ByteReader(b), budgetOf(b), 1));
+}
+
+/** @internal Whether `b`, which decodeSharedValue reads, is nested too deep to be read at `depth`. */
+export function isTooDeepAt(b: Uint8Array, depth: number): boolean {
+  // A level takes a byte at least.
+  if (depth === 1 || depth + b.length <= MAX_TYPE_DEPTH) return false;
+  const reads = (at: number): boolean => {
+    try {
+      readShared(new ByteReader(b), budgetOf(b), at);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return !reads(depth) && reads(1);
 }
 
 /**

@@ -12,12 +12,13 @@ import {
   DECIMAL_BITS,
   GEO_ARRAYS,
   INTERVAL_KINDS,
+  isTooDeepAt,
   SharedVariantColumn,
   SIMPLE_TAGS,
 } from "./shared-variant.js";
 import { StringColumn } from "./string.js";
 import { TupleColumn } from "./tuple.js";
-import { formatType, parseType, type TypeArg, type TypeNode } from "./type-parser.js";
+import { formatType, MAX_TYPE_DEPTH, parseType, type TypeArg, type TypeNode } from "./type-parser.js";
 import { VariantColumn } from "./variant.js";
 
 // The writing side of shared-variant.ts, for a column of any type: a row's binary value is made of
@@ -27,7 +28,13 @@ type WriteRow = (w: ByteWriter, row: number) => void;
 
 const NULL_DISCRIMINATOR = 255;
 
-function writeType(w: ByteWriter, t: TypeNode): void {
+/** @internal A value would be nested deeper in shared data than it can be read from there. */
+export class TooDeepError extends RangeError {}
+
+// `depth` is the level the reader has at the same place.
+
+function writeType(w: ByteWriter, t: TypeNode, depth: number): void {
+  if (depth > MAX_TYPE_DEPTH) throw new TooDeepError();
   const { name, args } = t;
   const num = (i: number): number => {
     const a = args[i];
@@ -35,7 +42,7 @@ function writeType(w: ByteWriter, t: TypeNode): void {
   };
   const inner = (a: TypeArg | undefined): void => {
     if (a?.kind !== "type" && a?.kind !== "named") throw new UnsupportedTypeError(formatType(t));
-    writeType(w, a.node);
+    writeType(w, a.node, depth + 1);
   };
   const timezone = args.find((a) => a.kind === "string");
   const simple = SIMPLE_TAGS.get(name);
@@ -135,7 +142,7 @@ function writeType(w: ByteWriter, t: TypeNode): void {
       w.uvarint(typed.length);
       for (const a of typed) {
         w.string(a.name);
-        writeType(w, a.node);
+        writeType(w, a.node, depth + 1);
       }
       for (const regexp of [false, true]) {
         const skips = args.filter((a) => a.kind === "skip" && a.regexp === regexp);
@@ -164,7 +171,8 @@ function elements(offsets: BigUint64Array, write: WriteRow): WriteRow {
 }
 
 /** Writes rows of `c`, as it is now, in ClickHouse's binary (RowBinary) encoding. */
-function rowWriter(c: Column<unknown>): WriteRow {
+function rowWriter(c: Column<unknown>, depth: number): WriteRow {
+  const of = (inner: Column<unknown>): WriteRow => rowWriter(inner, depth + 1);
   if (c instanceof StringColumn) {
     return (w, row) => {
       const b = c.bytesAt(row);
@@ -173,7 +181,7 @@ function rowWriter(c: Column<unknown>): WriteRow {
     };
   }
   if (c instanceof NullableColumn) {
-    const inner = rowWriter(c.inner);
+    const inner = of(c.inner);
     const nulls = c.nulls;
     return (w, row) => {
       const isNull = nulls[row] !== 0;
@@ -182,7 +190,7 @@ function rowWriter(c: Column<unknown>): WriteRow {
     };
   }
   if (c instanceof LowCardinalityColumn) {
-    const inner = rowWriter(c.dictionary);
+    const inner = of(c.dictionary);
     const indices = c.indices;
     // Dictionary key 0 is NULL.
     const nullable = c.type.startsWith("LowCardinality(Nullable(");
@@ -192,23 +200,23 @@ function rowWriter(c: Column<unknown>): WriteRow {
       if (!nullable || key !== 0) inner(w, key);
     };
   }
-  if (c instanceof ArrayColumn) return elements(c.offsets, rowWriter(c.inner));
+  if (c instanceof ArrayColumn) return elements(c.offsets, of(c.inner));
   if (c instanceof MapColumn) {
-    const key = rowWriter(c.keyColumn);
-    const value = rowWriter(c.valueColumn);
+    const key = of(c.keyColumn);
+    const value = of(c.valueColumn);
     return elements(c.offsets, (w, row) => {
       key(w, row);
       value(w, row);
     });
   }
   if (c instanceof TupleColumn) {
-    const parts = c.elements.map(rowWriter);
+    const parts = c.elements.map(of);
     return (w, row) => {
       for (const write of parts) write(w, row);
     };
   }
   if (c instanceof VariantColumn) {
-    const variants = c.variants.map(rowWriter);
+    const variants = c.variants.map(of);
     const [disc, pos] = [c.discriminators, c.positions];
     return (w, row) => {
       const d = disc[row] as number;
@@ -216,8 +224,8 @@ function rowWriter(c: Column<unknown>): WriteRow {
       if (d !== NULL_DISCRIMINATOR) variants[d]?.(w, pos[row] as number);
     };
   }
-  if (c instanceof DynamicColumn) return sharedValueWriter(c);
-  if (c instanceof JsonColumn) return json(c);
+  if (c instanceof DynamicColumn) return sharedValueWriter(c, depth + 1);
+  if (c instanceof JsonColumn) return json(c, depth + 1);
   if (c instanceof NothingColumn) return () => {};
   // Fixed-width types: the binary value is the row's bytes in Native.
   const w = new ByteWriter();
@@ -227,12 +235,13 @@ function rowWriter(c: Column<unknown>): WriteRow {
   return (w, row) => w.range(bytes, row * width, (row + 1) * width);
 }
 
-function json(c: JsonColumn): WriteRow {
-  const typed = c.typedColumns.map(([p, col]) => [p, rowWriter(col)] as const);
+/** `depth` is that of the paths' values. */
+function json(c: JsonColumn, depth: number): WriteRow {
+  const typed = c.typedColumns.map(([p, col]) => [p, rowWriter(col, depth)] as const);
   const dynamic = [...c.dynamicColumns].map(([p, d]) => ({
     path: c.dynamicPathBytes(p),
     disc: d.variant.discriminators,
-    write: sharedValueWriter(d),
+    write: sharedValueWriter(d, depth),
   }));
   const offsets = c.sharedData.offsets;
   const keys = c.sharedData.keyColumn as StringColumn;
@@ -256,25 +265,33 @@ function json(c: JsonColumn): WriteRow {
     }
     for (; i < end; i++) {
       string(w, keys.bytesAt(i));
-      w.bytes(values.bytesAt(i));
+      sharedValue(w, values.bytesAt(i), depth);
     }
   };
 }
 
+/** Writes a value that is already in its binary form. */
+function sharedValue(w: ByteWriter, b: Uint8Array, depth: number): void {
+  if (isTooDeepAt(b, depth)) throw new TooDeepError();
+  w.bytes(b);
+}
+
 /**
  * @internal Writes a row of `d` as Dynamic and JSON store a value outside their columns: the bytes
- * `decodeSharedValue` reads. UnsupportedTypeError for a type they cannot be written in.
+ * `decodeSharedValue` reads. UnsupportedTypeError for a type they cannot be written in, TooDeepError
+ * for a value it would refuse, here or when the row is written.
  */
-export function sharedValueWriter(d: DynamicColumn): WriteRow {
+export function sharedValueWriter(d: DynamicColumn, depth = 1): WriteRow {
   const { variants, discriminators: disc, positions: pos } = d.variant;
   const writers = variants.map((c): WriteRow => {
     // Already such bytes.
-    if (c instanceof SharedVariantColumn) return (w, row) => w.bytes(c.inner.bytesAt(row));
+    if (c instanceof SharedVariantColumn) 
+      return (w, row) => sharedValue(w, c.inner.bytesAt(row), depth);
     if (c.length === 0) return () => {};
     const t = new ByteWriter();
-    writeType(t, parseType(c.type));
+    writeType(t, parseType(c.type), depth);
     const type = t.finish();
-    const write = rowWriter(c);
+    const write = rowWriter(c, depth);
     return (w, row) => {
       w.bytes(type);
       write(w, row);

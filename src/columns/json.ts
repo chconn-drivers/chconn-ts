@@ -6,7 +6,7 @@ import { MapColumn } from "./map.js";
 import { NullableColumn } from "./nullable.js";
 import { re2 } from "./re2.js";
 import { decodeSharedValue, encodeSharedValue, objectFromPaths } from "./shared-variant.js";
-import { sharedValueWriter } from "./shared-write.js";
+import { sharedValueWriter, TooDeepError } from "./shared-write.js";
 import { StringColumn } from "./string.js";
 import {
   checkText,
@@ -488,13 +488,24 @@ export class JsonColumn implements Column<Record<string, unknown>> {
    * data: a server before 26.8 can stop on an insert of blocks with more. The first ones stay.
    */
   private limitPaths(): void {
+    const named = <T>(path: string, f: () => T): T => {
+      try {
+        return f();
+      } catch (e) {
+        if (!(e instanceof TooDeepError)) throw e;
+        throw new RangeError(
+          `path ${JSON.stringify(path)} does not fit max_dynamic_paths, and in shared data its value would be nested deeper than ${MAX_TYPE_DEPTH} levels`,
+        );
+      }
+    };
     const dynamic = new Map([...this.dynamic].slice(0, this.maxDynamicPaths));
     const moved = [...this.dynamic]
       .slice(this.maxDynamicPaths)
       .map(([p, d]) => ({
         path: this.dynamicPathBytes(p),
         discriminators: d.variant.discriminators,
-        write: sharedValueWriter(d),
+        write: named(p, () => sharedValueWriter(d)),
+        name: p,
       }))
       .sort((a, b) => byBytes(a.path, b.path));
     const keys = new StringColumn();
@@ -520,7 +531,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
         if (m.discriminators[i] === 255) continue; // NULL: the row lacks the path
         copyUntil(m.path);
         w.reset();
-        m.write(w, i);
+        named(m.name, () => m.write(w, i));
         keys.appendBytes(m.path);
         values.appendBytes(w.finish());
       }
