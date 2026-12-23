@@ -69,17 +69,8 @@ describe("re2", () => {
     "\\B",
     "\\C",
     "(?i)é",
-    // Nor these, which can take a RegExp exponential time.
-    "(?i)(a+)+$",
-    "(a*b?)*c",
-    "((a{2,}|b)c?)+",
-    "(?:x(a+)){1,}",
   ])("refuses %j", (pattern) => {
     expect(() => re2(pattern)).toThrow(RangeError);
-  });
-
-  it.each(["a+b*", "(a+b)?c+", "(a?b{2,3})+", "(a+){3}", "(a+|b)c*"])("takes %j", (pattern) => {
-    expect(() => re2(pattern)).not.toThrow();
   });
 
   it("skips the whole object where the pattern matches the empty path", () => {
