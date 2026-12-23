@@ -49,6 +49,8 @@ describe("a value of another JavaScript type", () => {
     ["String", 5, "5 is not a valid String"],
     ["Map(String, UInt8)", { a: 1 }, "Map(String, UInt8) expects a Map"],
     ["Map(String, UInt8)", ["ab"], "Map(String, UInt8) expects a Map"],
+    ["Map(String, UInt8)", new Set(["ab"]), "Map(String, UInt8) expects a Map"],
+    ["Map(String, UInt8)", new Set([["a", 1, 2]]), "Map(String, UInt8) expects a Map"],
     ["Array(UInt8)", 5, "Array(UInt8) expects an array"],
     ["IPv4", 5, "invalid IPv4 address: 5"],
     ["LowCardinality(String)", {}, "[object Object] is not a valid LowCardinality(String)"],

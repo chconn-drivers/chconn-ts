@@ -3,13 +3,15 @@ import { atRow } from "./append-error.js";
 import { Offsets } from "./array.js";
 import type { Column } from "./column.js";
 
-/** Whether `v`, not a Map, gives [key, value] pairs: an array of them, or another iterable. */
-function isPairs(v: unknown): boolean {
-  if (Array.isArray(v)) return v.every((e) => Array.isArray(e) && e.length === 2);
-  return (
-    typeof (v as Iterable<unknown> | null)?.[Symbol.iterator] === "function" &&
-    typeof v !== "string"
-  );
+/** The [key, value] pairs of `v`, an array of them or another iterable; undefined if it has none. */
+function pairsOf(v: unknown): [unknown, unknown][] | undefined {
+  if (
+    typeof v === "string" ||
+    typeof (v as Iterable<unknown> | null)?.[Symbol.iterator] !== "function"
+  )
+    return undefined;
+  const pairs = Array.isArray(v) ? v : [...(v as Iterable<unknown>)];
+  return pairs.every((e) => Array.isArray(e) && e.length === 2) ? pairs : undefined;
 }
 
 /**
@@ -52,12 +54,13 @@ export class MapColumn<K, V> implements Column<Map<K, V>> {
   }
 
   append(value: Map<K, V>): void {
-    if (!(value instanceof Map) && !isPairs(value)) {
+    const pairs = value instanceof Map ? value : (pairsOf(value) as [K, V][] | undefined);
+    if (pairs === undefined) {
       throw atRow(new RangeError(`${this.type} expects a Map`), this.length);
     }
     const before = this.keyColumn.length;
     try {
-      for (const [k, v] of value) {
+      for (const [k, v] of pairs) {
         this.keyColumn.append(k);
         this.valueColumn.append(v);
       }
