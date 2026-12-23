@@ -96,6 +96,8 @@ class Translator {
   private pos = 0;
   /** The most repeats that groups in each other make in what `alternatives` read last. */
   private repeats = 1;
+  /** Whether what `alternatives` read last has a repeat without an end. */
+  private endless = false;
 
   constructor(private readonly src: string) {}
 
@@ -134,11 +136,16 @@ class Translator {
     /** `repeats` of the atom, and the most of any before it. */
     let atomRepeats = 1;
     let most = 1;
-    const push = (next?: string, repeats = 1): void => {
+    /** `endless` of the atom, and of any before it. */
+    let atomEndless = false;
+    let endless = false;
+    const push = (next?: string, repeats = 1, inner = false): void => {
       out += atom ?? "";
       atom = next;
       atomRepeats = repeats;
       most = Math.max(most, repeats);
+      atomEndless = inner;
+      endless ||= inner;
     };
     while (this.pos < this.src.length && this.src[this.pos] !== ")") {
       const repeat = this.repeat();
@@ -147,6 +154,9 @@ class Translator {
         if (atom === undefined) this.fail("a repeat of nothing");
         const repeats = atomRepeats * repeat.count;
         if (repeats > MAX_REPEAT) this.fail("a repeat RE2 refuses");
+        // RE2 takes linear time; a RegExp would try every way to divide a text between the two.
+        if (repeat.endless && atomEndless) this.fail("a repeat without an end in another");
+        endless ||= repeat.endless;
         most = Math.max(most, repeats);
         out += atom + repeat.text;
         atom = undefined;
@@ -157,7 +167,7 @@ class Translator {
         out += "|";
       } else if (this.take(/\(/y)) {
         const inner = this.group(flags);
-        if (typeof inner === "string") push(inner, this.repeats);
+        if (typeof inner === "string") push(inner, this.repeats, this.endless);
         else {
           push();
           flags = inner;
@@ -179,23 +189,28 @@ class Translator {
     }
     push();
     this.repeats = most;
+    this.endless = endless;
     return out;
   }
 
   /**
-   * A repeat as JavaScript writes it, and the count it has for RE2's limit; undefined where there
-   * is none (`{` may be itself).
+   * A repeat as JavaScript writes it, the count it has for RE2's limit, and whether it has no end;
+   * undefined where there is none (`{` may be itself).
    */
-  private repeat(): { text: string; count: number } | undefined {
+  private repeat(): { text: string; count: number; endless: boolean } | undefined {
     const m = this.take(/(?:[*+?]|\{(0|[1-9]\d*)(?:(,)(0|[1-9]\d*)?)?\})\??/y);
     if (m === null) return undefined;
     const [text, min, comma, max] = m;
-    if (min === undefined) return { text: text.charAt(0), count: 1 };
+    if (min === undefined) return { text: text.charAt(0), count: 1, endless: text[0] !== "?" };
     if (Number(min) > MAX_REPEAT || Number(max ?? 0) > MAX_REPEAT || Number(max) < Number(min))
       this.fail("a repeat RE2 refuses");
     // RE2 counts `{0}` and `{0,}` as one.
     const count = Number(max ?? min) || 1;
-    return { text: `{${min}${comma ?? ""}${max ?? ""}}`, count };
+    return {
+      text: `{${min}${comma ?? ""}${max ?? ""}}`,
+      count,
+      endless: comma !== undefined && max === undefined,
+    };
   }
 
   /** A group, or the flags that a `(?i)` leaves for the rest of the group it is in. */
@@ -296,6 +311,7 @@ class Translator {
 /**
  * @internal The RegExp that matches the paths RE2 matches `pattern` in, anywhere in the path.
  * RangeError for a pattern RE2 refuses, and for the parts this does not translate: \p classes,
- * \B, \C, and letters that are not ASCII where case is ignored.
+ * \B, \C, letters that are not ASCII where case is ignored, and a repeat without an end inside
+ * another, such as (a+)+, which can take a RegExp exponential time.
  */
 export const re2 = (pattern: string): RegExp => new RegExp(new Translator(pattern).all(), "u");
