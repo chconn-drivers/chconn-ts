@@ -280,6 +280,31 @@ describe("into", () => {
     ).rejects.toThrow(DecodeError);
   });
 
+  // chconn 0.1.0 named an Enum's values in the order it was given.
+  it.each([
+    "E",
+    "Array(E)",
+    "Nullable(E)",
+    "Map(String, E)",
+    "Tuple(e E, n UInt8)",
+    "Array(Tuple(E, Array(E)))",
+  ])("takes an Enum that lists its values in another order: %s", (t) => {
+    const type = t.replaceAll("E", "Enum8('b' = -2, 'a' = 0)");
+    const c = createColumn(type);
+    c.appendDefault();
+    const sent = t.replaceAll("E", "Enum8('a' = 0, 'b' = -2)");
+    const bytes = Buffer.from(encode([{ c }]))
+      .toString("latin1")
+      .replace(type, sent);
+    const into = [createColumn(type)];
+    const read = decodeBlock(new ByteReader(Buffer.from(bytes, "latin1")), into);
+    expect(read.columns[0]?.at(0)).toEqual(c.at(0));
+    const other = [createColumn(type.replace("-2", "-3"))];
+    expect(() => decodeBlock(new ByteReader(Buffer.from(bytes, "latin1")), other)).toThrow(
+      `has type ${type}, expected`,
+    );
+  });
+
   it("decodeBlock accepts an empty block with no columns under `into` (end of a TCP result)", () => {
     const into = [new UInt64Column()];
     const b = decodeBlock(new ByteReader(new Uint8Array([0, 0])), into);

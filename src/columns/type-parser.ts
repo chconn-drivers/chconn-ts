@@ -268,6 +268,16 @@ export function formatType(node: TypeNode): string {
   return `${node.name}(${node.args.map((a) => formatArg(a, node.name)).join(", ")})`;
 }
 
+/** @internal `t` with the values of its Enums by number, as an EnumColumn names itself. */
+export function sortEnums(t: TypeNode): TypeNode {
+  const args = t.args.map((a) =>
+    a.kind === "type" || a.kind === "named" ? { ...a, node: sortEnums(a.node) } : a,
+  );
+  const value = (a: TypeArg): number => (a.kind === "enum" ? a.value : 0);
+  if (t.name.startsWith("Enum")) args.sort((a, b) => value(a) - value(b));
+  return { name: t.name, args };
+}
+
 /** The levels the geo types that are Arrays take, themselves included. */
 const GEO_LEVELS: Record<string, number> = {
   Ring: 2,
