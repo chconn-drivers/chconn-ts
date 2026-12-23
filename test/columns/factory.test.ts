@@ -288,4 +288,29 @@ describe("names in a type string", () => {
     }
     for (const type of types("\u{1f600}")) expect(createColumn(type).type).toContain("\u{1f600}");
   });
+
+  it("keeps a leading byte order mark of a name, and refuses one of a type name", () => {
+    for (const type of types("\uFEFFa")) {
+      const c = createColumn(type);
+      expect(c.type).toContain("\uFEFFa");
+      expect(createColumn(c.type).type).toBe(c.type);
+      const w = new ByteWriter();
+      w.string(c.type);
+      expect(new ByteReader(w.finish()).string()).toBe(c.type);
+    }
+    // Not the same as the name without it.
+    const e = createColumn("Enum8('\uFEFFa' = 1, 'a' = 2)");
+    e.append("\uFEFFa");
+    expect(e.at(0)).toBe("\uFEFFa");
+    for (const type of [
+      "\uFEFFString",
+      "Array(\uFEFFString)",
+      "Tuple(\uFEFFa UInt8)",
+      "JSON(\uFEFFa UInt8)",
+      "JSON(SKIP \uFEFFa)",
+      "DateTime(\uFEFF'UTC')",
+    ]) {
+      expect(() => createColumn(type), type).toThrow(DecodeError);
+    }
+  });
 });
