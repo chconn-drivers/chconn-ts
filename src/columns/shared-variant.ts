@@ -832,13 +832,21 @@ export function decodeSharedValue(b: Uint8Array): VariantValue | null {
   return truncated(() => readShared(new ByteReader(b), budgetOf(b), 1));
 }
 
+/** Whether values of type `t` hold types of their own. */
+const holdsTypes = (t: TypeNode): boolean =>
+  t.name === "Dynamic" ||
+  t.name === "JSON" ||
+  t.args.some((a) => (a.kind === "type" || a.kind === "named") && holdsTypes(a.node));
+
 /** @internal Whether `b`, which decodeSharedValue reads, is nested too deep to be read at `depth`. */
 export function isTooDeepAt(b: Uint8Array, depth: number): boolean {
   // A level takes a byte at least.
   if (depth === 1 || depth + b.length <= MAX_TYPE_DEPTH) return false;
   const reads = (at: number): boolean => {
     try {
-      readShared(new ByteReader(b), budgetOf(b), at);
+      // Only types are refused for their depth: most values need not be read.
+      if (holdsTypes(readType(new ByteReader(b), at)))
+        readShared(new ByteReader(b), budgetOf(b), at);
       return true;
     } catch {
       return false;
