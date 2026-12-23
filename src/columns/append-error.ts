@@ -1,21 +1,26 @@
-/** The errors made by `atRow`, and the error each is of. */
-const located = new WeakMap<object, Error>();
+/** The errors made by `atRow`: the error each is of, and the JSON path it names. */
+const located = new WeakMap<object, { cause: Error; path: string | undefined }>();
 
 /**
  * @internal `e`, thrown while a value was appended, with the row (from 0) and the column's name, if
  * known, at the end of its message: a new error of the same class, with `e` as its cause. An error
- * that already names a row, that of a column inside, gets this one instead.
+ * that already names a row, that of a column inside, gets this one instead. `path` is the JSON path
+ * of the value; one that the error already names is below it.
  */
-export function atRow(e: unknown, row: number, column?: string): unknown {
+export function atRow(e: unknown, row: number, column?: string, path?: string): unknown {
   if (!(e instanceof Error)) return e;
-  const cause = located.get(e) ?? e;
-  const where = column === undefined ? "" : `column ${JSON.stringify(column)}, `;
+  const inner = located.get(e);
+  const cause = inner?.cause ?? e;
+  const full = [path, inner?.path].filter((p) => p !== undefined).join(".");
+  const named = path !== undefined || inner?.path !== undefined;
+  let where = column === undefined ? "" : `column ${JSON.stringify(column)}, `;
+  if (named) where += `path ${JSON.stringify(full)}, `;
   const message = `${cause.message} (${where}row ${row})`;
   // Not by the class's constructor, whose parameters are its own.
   const out = Object.assign(new Error(message, { cause }), cause);
   Object.setPrototypeOf(out, Object.getPrototypeOf(cause));
   const stack = cause.stack?.replace(cause.message, () => message);
   Object.defineProperty(out, "stack", { value: stack, writable: true, configurable: true });
-  located.set(out, cause);
+  located.set(out, { cause, path: named ? full : undefined });
   return out;
 }

@@ -45,7 +45,6 @@ describe("an append error", () => {
       "300 is not a valid UInt8",
     ],
     ["Dynamic", null, { type: "UInt8", value: 300 }, "300 is not a valid UInt8"],
-    ["JSON(a UInt8)", { a: 1 }, { b: 1, a: 300 }, "300 is not a valid UInt8"],
     ["JSON", { a: 1 }, 5, "JSON expects a plain object"],
   ])("of %s names the row", (type, valid, wrong, message) => {
     const c = createColumn(type);
@@ -58,6 +57,43 @@ describe("an append error", () => {
     expect(c.length).toBe(2);
     c.append(valid);
     expect(c.at(2)).toEqual(c.at(0));
+  });
+
+  it.each<[type: string, wrong: unknown, message: string]>([
+    ["JSON(a UInt8)", { b: 1, a: 300 }, '300 is not a valid UInt8 (path "a", row 2)'],
+    ["JSON(a.b UInt8)", { a: { b: 300 } }, '300 is not a valid UInt8 (path "a.b", row 2)'],
+    ["JSON", { a: { b: [1, "x"] } }, 'JSON array mixes types Int64,String (path "a.b", row 2)'],
+    // In a JSON inside: the path from the outermost one.
+    [
+      "JSON(a Array(JSON(b UInt8)))",
+      { a: [{ b: 1 }, { b: 300 }] },
+      '300 is not a valid UInt8 (path "a.b", row 2)',
+    ],
+    // A message that has the path does not get it twice.
+    ["JSON", { "a.b": 1, a: { b: 2 } }, "JSON path a.b is given twice (row 2)"],
+  ])("of %s names the path of %j", (type, wrong, message) => {
+    const c = createColumn(type);
+    c.append({});
+    c.append({});
+    const e = caught(() => c.append(wrong));
+    expect(e).toBeInstanceOf(RangeError);
+    expect(e.message).toBe(message);
+    expect((e.cause as Error).message).toBe(message.slice(0, message.lastIndexOf(" (")));
+    expect(c.length).toBe(2);
+    expect((atRow(e, 7, "j") as Error).message).toBe(
+      message
+        .replace("(path", '(column "j", path')
+        .replace("(row", '(column "j", row')
+        .replace("row 2", "row 7"),
+    );
+  });
+
+  it.each(["JSON", "JSON(max_dynamic_paths=0)"])("of %s names the path of a deep array", (type) => {
+    let deep: unknown = 1;
+    for (let i = 0; i < 70; i++) deep = [deep];
+    const c = createColumn(type);
+    expect(caught(() => c.append({ a: { b: deep } })).message).toMatch(/ \(path "a.b", row 0\)$/);
+    expect(c.length).toBe(0);
   });
 
   it("names the row from the methods that append raw values", () => {

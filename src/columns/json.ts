@@ -297,8 +297,13 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     let shared: [path: string, value: Uint8Array][] | undefined;
     try {
       this.typed.forEach((c, k) => {
-        if (typedValues.has(k)) c.append(typedValues.get(k));
-        else if (c instanceof NullableColumn) c.append(null);
+        if (typedValues.has(k)) {
+          try {
+            c.append(typedValues.get(k));
+          } catch (e) {
+            throw atRow(e, rows, undefined, this.typedPaths[k]);
+          }
+        } else if (c instanceof NullableColumn) c.append(null);
         else c.appendDefault();
       });
       for (const [path, v] of dynamicValues) {
@@ -307,7 +312,11 @@ export class JsonColumn implements Column<Record<string, unknown>> {
           // The rows the column has may hold the path in their shared data.
           if (this.dynamic.size >= this.maxDynamicPaths || this.shared.keyColumn.length > 0) {
             shared ??= [];
-            shared.push([path, encodeSharedValue(v)]);
+            try {
+              shared.push([path, encodeSharedValue(v)]);
+            } catch (e) {
+              throw atRow(e, rows, undefined, path);
+            }
             continue;
           }
           const d = new DynamicColumn();
@@ -317,7 +326,11 @@ export class JsonColumn implements Column<Record<string, unknown>> {
         } else if (this.pathBytes.has(path)) {
           throw new RangeError(`JSON path ${path} is one of this block's that is not valid UTF-8`);
         }
-        this.dynamic.get(path)?.append(v);
+        try {
+          this.dynamic.get(path)?.append(v);
+        } catch (e) {
+          throw atRow(e, rows, undefined, path);
+        }
       }
       for (const [path, d] of this.dynamic) if (!dynamicValues.has(path)) d.appendDefault();
       if (shared !== undefined) {
@@ -360,7 +373,11 @@ export class JsonColumn implements Column<Record<string, unknown>> {
         if (this.typedPaths.some((p) => p.startsWith(`${path}.`))) {
           throw new RangeError(`JSON path ${path} is a value where a typed path continues`);
         }
-        dynamicValues.set(path, inferJsonValue(v));
+        try {
+          dynamicValues.set(path, inferJsonValue(v));
+        } catch (e) {
+          throw atRow(e, this.rows, undefined, path);
+        }
       }
     }
   }
