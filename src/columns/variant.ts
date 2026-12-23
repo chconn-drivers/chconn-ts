@@ -171,6 +171,8 @@ export class VariantColumn implements Column<VariantValue | null> {
   /** @internal The index of the variant of type `type`, or -1. */
   indexOf(type: string): number {
     let d = this.names.indexOf(type);
+    // A type that was read may have another order than createColumn gives it.
+    if (d < 0) d = this.cols.findIndex((c) => c.type === type);
     if (d < 0) {
       const canonical = canonicalType(type);
       if (canonical !== undefined) {

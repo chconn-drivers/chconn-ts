@@ -1379,6 +1379,15 @@ describe("Variant, Dynamic and JSON edge cases", () => {
       const c = read(block(`Array(Variant(${t}, ${a}))`, [...u64(0), ...u64(2), 0, 1, 7, 8], 1));
       expect(c.at(0)).toEqual(rows);
       expect(c.type).toBe(`Array(Variant(Tuple(table UInt8), ${a}))`);
+      // A Dynamic that has the type takes its values, and does not add it again.
+      const type = str(`Array(Variant(${t}, ${a}))`);
+      const list = [...u64(1), 1, 1, ...type, ...u64(0), ...u64(0)];
+      const d = read(block("Dynamic", [...list, 0, ...u64(2), 0, 1, 7, 8], 1)) as DynamicColumn;
+      d.append(d.at(0));
+      expect(d.variant.variants.map((v) => v.type)).toEqual([c.type, "SharedVariant"]);
+      expect(all(d)).toEqual([d.at(0), d.at(0)]);
+      expect(d.valueAt(1)).toEqual(rows);
+      expect(all(again(d))).toEqual(all(d));
       expect(again(c).at(0)).toEqual(rows);
       const prefix = [...u64(1), 2, 2, ...str(t), ...str(a), ...u64(0)];
       expect(all(read(block("Dynamic", [...prefix, 1, 2, 7, 8], 2)))).toEqual(rows);
