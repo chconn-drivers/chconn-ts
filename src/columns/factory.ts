@@ -183,6 +183,8 @@ class Factory {
         this.arity(node, 2);
         // The function, with any parameters, as a type node: sum, groupUniqArrayArray(10).
         const fn = this.inner(node, args[0]);
+        const rounded = (a: TypeArg) => a.kind === "number" && !Number.isSafeInteger(a.value);
+        if (!this.sent && fn.args.some(rounded)) this.bad(node, "a parameter is over 2^53 - 1");
         return new SimpleAggregateFunctionColumn(
           formatType(fn),
           this.build(this.inner(node, args[1]), depth + 1),

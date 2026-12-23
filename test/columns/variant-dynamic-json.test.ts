@@ -1218,6 +1218,27 @@ describe("Variant, Dynamic and JSON edge cases", () => {
     expect(b.indexOf(Buffer.from(""))).toBeLessThan(b.indexOf(Buffer.from("\u{10000}")));
   });
 
+  it("refuses an aggregate function's parameter that a number does not hold", () => {
+    const value = [1];
+    const type = (n: string) => `SimpleAggregateFunction(groupUniqArrayArray(${n}), Array(UInt8))`;
+    const max = { type: type("9007199254740991"), value };
+    const c = new DynamicColumn();
+    c.append(max);
+    const over = { type: type("9007199254740993"), value };
+    expect(() => c.append(over)).toThrow(/2\^53/);
+    const w = new ByteWriter();
+    sharedValueWriter(c)(w, 0);
+    expect(decodeSharedValue(w.finish())).toEqual(max);
+    // In a block it is read, but not written to shared data.
+    const d = createColumn("Dynamic") as DynamicColumn;
+    const types = [...u64(1), 1, 1, ...str(over.type), ...u64(0)];
+    const r = new ByteReader(new Uint8Array([...types, 1, ...u64(1), 1]));
+    d.readPrefix(r);
+    d.decode(r, 1);
+    expect(d.valueAt(0)).toEqual(value);
+    expect(() => sharedValueWriter(d)).toThrow(UnsupportedTypeError);
+  });
+
   describe("keeps the order of the types of data it reads", () => {
     const block = (type: string, data: number[], rows: number): ByteReader =>
       new ByteReader(new Uint8Array([1, rows, ...str("c"), ...str(type), ...data]));

@@ -144,7 +144,8 @@ function writeType(w: ByteWriter, t: TypeNode, depth: number): void {
       w.string(fn.node.name);
       w.uvarint(fn.node.args.length);
       for (const a of fn.node.args) {
-        if (a.kind !== "number" || a.value < 0) throw new UnsupportedTypeError(formatType(t));
+        if (a.kind !== "number" || a.value < 0 || !Number.isSafeInteger(a.value))
+          throw new UnsupportedTypeError(formatType(t));
         w.u8(UINT64_FIELD);
         w.uvarint(a.value);
       }
