@@ -49,10 +49,12 @@ describe("Date32Column", () => {
     expect(decoded.type).toBe("Date32");
   });
 
-  it("rejects out-of-range dates", () => {
-    const c = new Date32Column();
-    expect(() => c.append(d("1899-12-31T00:00:00Z"))).toThrow(RangeError);
-    expect(() => c.append(d("2300-01-01T00:00:00Z"))).toThrow(RangeError);
+  it("round-trips every other day a Date holds, as the server stores them", () => {
+    const vals = [d("1899-12-31T00:00:00Z"), d("2300-01-01T00:00:00Z"), d("0000-01-01T00:00:00Z")];
+    vals.push(new Date(-8.64e15), new Date(8.64e15));
+    const { decoded } = roundTrip(() => new Date32Column(), vals);
+    expect(vals.map((_, i) => decoded.at(i))).toEqual(vals);
+    expect(() => new Date32Column().append(new Date(Number.NaN))).toThrow(RangeError);
   });
 });
 
