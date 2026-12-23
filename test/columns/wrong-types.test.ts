@@ -55,6 +55,39 @@ describe("a value of another JavaScript type", () => {
     expect(() => createColumn(type).append(value)).toThrow(message);
   });
 
+  it.each<[type: string, valid: unknown, wrong: unknown]>([
+    ["DateTime", new Date(5000), 5000],
+    ["Nullable(DateTime)", new Date(5000), 5000],
+    ["Date", new Date(0), 0],
+    ["UInt8", 5, new Date(5)],
+    ["String", "\u00e9", Uint8Array.of(0xe9)],
+    ["FixedString(1)", Uint8Array.of(0xe9), "\u00e9"],
+  ])(
+    "LowCardinality(%s) refuses one that has the key of a value it holds",
+    (type, valid, wrong) => {
+      const c = createColumn(`LowCardinality(${type})`);
+      c.append(valid);
+      expect(() => c.append(wrong)).toThrow(RangeError);
+      // The dictionary of a column that was read, too.
+      const w = new ByteWriter();
+      c.writePrefix(w);
+      c.encode(w);
+      const r = new ByteReader(w.finish().slice());
+      const read = createColumn(c.type);
+      read.readPrefix(r);
+      read.decode(r, 1);
+      expect(() => read.append(wrong)).toThrow(RangeError);
+      read.append(valid);
+      expect([read.at(0), read.at(1)]).toEqual([valid, valid]);
+    },
+  );
+
+  it("LowCardinality refuses one that has the key of the default", () => {
+    const c = createColumn("LowCardinality(DateTime)");
+    c.appendDefault();
+    expect(() => c.append(0)).toThrow(RangeError);
+  });
+
   it("takes an array of [key, value] pairs for a Map", () => {
     const c = createColumn("Map(String, UInt8)");
     c.append([["a", 1]]);

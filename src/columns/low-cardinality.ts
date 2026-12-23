@@ -49,6 +49,11 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   private idx = new Uint32Array(0);
   private len = 0;
   private keys = new Map<unknown, number>();
+  /**
+   * `keys` of the values that are objects, a Date or bytes: their keys are numbers and strings too,
+   * which a value of the wrong kind could match.
+   */
+  private objectKeys = new Map<unknown, number>();
   /** False after decode: `keys` must be rebuilt from the dictionary before use. */
   private keysValid = true;
   /** The row that added each key, from key `firstAdded` on: the ones before were read. */
@@ -118,10 +123,12 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     this.ensureKeys();
     const n = this.dictionary.length;
     this.dictionary.appendDefault();
-    const key = this.keyOf(this.dictionary.at(n));
-    const existing = this.keys.get(key);
+    const v = this.dictionary.at(n);
+    const key = this.keyOf(v);
+    const keys = this.keysOf(v);
+    const existing = keys.get(key);
     if (existing === undefined) {
-      this.keys.set(key, n);
+      keys.set(key, n);
       this.added(n);
       this.push(n);
     } else {
@@ -139,8 +146,10 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     let keep = this.dictionary.length;
     while (keep > this.firstAdded && (this.addedAt[keep - 1] as number) >= length) keep--;
     if (keep === this.dictionary.length) return;
-    for (let k = keep; k < this.dictionary.length; k++)
-      this.keys.delete(this.keyOf(this.dictionary.at(k)));
+    for (let k = keep; k < this.dictionary.length; k++) {
+      const v = this.dictionary.at(k);
+      this.keysOf(v).delete(this.keyOf(v));
+    }
     this.dictionary.truncate(keep);
     this.decoded.length = Math.min(this.decoded.length, keep);
   }
@@ -244,7 +253,7 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
     }
     this.idx = idx;
     this.len = rows;
-    this.keys.clear();
+    this.clearKeys();
     this.keysValid = false;
     this.firstAdded = this.dictionary.length;
   }
@@ -252,11 +261,20 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   private resetDictionary(): void {
     this.decoded = [];
     this.dictionary.reset();
-    this.keys.clear();
+    this.clearKeys();
     this.keysValid = true;
     // Key 0 is the null placeholder: the dictionary's default value.
     if (this.nullable) this.dictionary.appendDefault();
     this.firstAdded = this.dictionary.length;
+  }
+
+  private keysOf(value: unknown): Map<unknown, number> {
+    return typeof value === "object" ? this.objectKeys : this.keys;
+  }
+
+  private clearKeys(): void {
+    this.keys.clear();
+    this.objectKeys.clear();
   }
 
   private keyOf(value: unknown): unknown {
@@ -266,10 +284,12 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
 
   private ensureKeys(): void {
     if (this.keysValid) return;
-    this.keys.clear();
+    this.clearKeys();
     for (let k = this.nullable ? 1 : 0; k < this.dictionary.length; k++) {
-      const key = this.keyOf(this.dictionary.at(k));
-      if (!this.keys.has(key)) this.keys.set(key, k);
+      const v = this.dictionary.at(k);
+      const key = this.keyOf(v);
+      const keys = this.keysOf(v);
+      if (!keys.has(key)) keys.set(key, k);
     }
     this.keysValid = true;
   }
@@ -277,12 +297,27 @@ export class LowCardinalityColumn<T, N extends boolean = false> implements Colum
   /** Dictionary key for `value`, adding it (in first-appearance order) if new. */
   private keyFor(value: T): number {
     this.ensureKeys();
+    // The hot path: no test beyond the one of the type.
+    switch (typeof value) {
+      case "string":
+      case "bigint":
+      case "boolean": {
+        const existing = this.keys.get(value);
+        if (existing !== undefined) return existing;
+        return this.addKey(this.keys, value, value);
+      }
+    }
     const key = this.keyOf(value);
-    const existing = this.keys.get(key);
+    const keys = this.keysOf(value);
+    const existing = keys.get(key);
     if (existing !== undefined) return existing;
+    return this.addKey(keys, key, value);
+  }
+
+  private addKey(keys: Map<unknown, number>, key: unknown, value: T): number {
     const k = this.dictionary.length;
     this.dictionary.append(value);
-    this.keys.set(key, k);
+    keys.set(key, k);
     this.added(k);
     return k;
   }
