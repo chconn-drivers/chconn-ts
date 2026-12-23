@@ -64,7 +64,8 @@ const POSIX: Record<string, Ranges> = {
 const CONTROL: Record<string, number> = { a: 7, f: 12, t: 9, n: 10, r: 13, v: 11 };
 
 const START = "(?:^)";
-const END = "(?:$)";
+// Not `$`: V8 does not match /[^\n]$/u in "\u{1f600}".
+const END = "(?:(?![^]))";
 const LINE_START = "(?:(?<![^\\n]))";
 const LINE_END = "(?:(?![^\\n]))";
 // RE2's word characters are ASCII ones, as JavaScript's are without the i flag.
@@ -250,9 +251,9 @@ class Translator {
     }
     const control = this.take(/[aftnrv]/y);
     if (control !== null) return CONTROL[control[0]] as number;
-    // Any ASCII punctuation is itself.
+    // Any other ASCII character is itself.
     const self = this.take(/[\0-\x7f]/y);
-    if (self === null || /\w/.test(self[0]))
+    if (self === null || /[0-9A-Za-z]/.test(self[0]))
       this.fail("an escape RE2 or this client does not have");
     return self[0].charCodeAt(0);
   }

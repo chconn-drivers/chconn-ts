@@ -713,7 +713,7 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
       ..."a|^a$|^$|x.y|(?s)x.y|(?m)^y|\\Aa\\z|(?i)[k-s]|(?i)k|(?i:A)b".split("|"),
       ...["[[:alpha:]]", "[^[:ascii:]]", "[[:^alnum:]]", "\\s", "\\S\\W", "\\bb", "\\d", "\\\\d"],
       ...["\\Q{,\\E", "{,2}", "a{1,2}b?$", "[]-]{2}", "\\x{e9}", "o\\.a$", "^o\\.", "(?P<n>c|b)$"],
-      ...["(?i)a(?-i)b", "x|(?i)F", "[^\\w\\s]", "\\xff|\\101"],
+      ...["(?i)a(?-i)b", "x|(?i)F", "[^\\w\\s]", "\\xff|\\101", "[^a]$", "1\\_"],
     ]) {
       // An older server matches the whole path.
       const re = partial.length > 0 ? pattern : `^(?:${pattern})$`;
