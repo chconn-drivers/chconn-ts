@@ -324,8 +324,10 @@ export function sharedValueWriter(d: DynamicColumn, depth = 1): WriteRow {
   });
   return (w, row) => {
     const k = disc[row] as number;
-    if (k === NULL_DISCRIMINATOR)
-      w.u8(0); // Nothing
-    else writers[k]?.(w, pos[row] as number);
+    if (k === NULL_DISCRIMINATOR) {
+      // Its type, Nothing, takes a level as any other.
+      if (depth > MAX_TYPE_DEPTH) throw new TooDeepError();
+      w.u8(0);
+    } else writers[k]?.(w, pos[row] as number);
   };
 }

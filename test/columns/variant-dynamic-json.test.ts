@@ -786,6 +786,8 @@ describe("JsonColumn", () => {
     for (const [name, make, most] of [
       ["Dynamic", (n: number) => wrap(n, "Dynamic", uint8), 62],
       ["JSON", (n: number) => wrap(n, "JSON", { x: 1n }), 62],
+      ["NULL in a Dynamic", (n: number) => wrap(n, "Dynamic", null), 62],
+      ["NULL at a typed path", (n: number) => wrap(n, "JSON(a Dynamic)", {}), 61],
       ["shared variant", (n: number) => wrap(n, "Dynamic(max_types=0)", shared(20)), 42],
       ["shared data", (n: number) => wrap(n, "JSON(max_dynamic_paths=0)", { x: [[1n]] }), 60],
     ] as const) {
