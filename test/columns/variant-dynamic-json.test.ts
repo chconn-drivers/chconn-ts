@@ -900,6 +900,8 @@ describe("JsonColumn", () => {
       ["Tuple(`((` Int8)", 2],
       ["LowCardinality(Nullable(String))", 3],
       ["MultiPolygon", 4],
+      ["Nested(a Int8)", 3],
+      ["Nested(a Nested(b Nested(c Ring)))", 8],
       ["JSON(b Array(Int8))", 3],
     ] as const) {
       const most = 63 - levels;

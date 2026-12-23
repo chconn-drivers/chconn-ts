@@ -282,13 +282,16 @@ function levels(t: TypeNode): number {
   for (const a of t.args) {
     if (a.kind === "type" || a.kind === "named") below = Math.max(below, levels(a.node));
   }
-  return Math.max(GEO_LEVELS[t.name] ?? 1, 1 + below);
+  // Nested is an Array of a Tuple.
+  return Math.max(GEO_LEVELS[t.name] ?? 1, (t.name === "Nested" ? 2 : 1) + below);
 }
 
 /** @internal Whether `createColumn` refuses `type`, the type of a column, for its nesting. */
 export function isTooDeep(type: string): boolean {
-  // Each level but a geo type's own has a parenthesis: most types are not parsed again.
-  if (type.split("(").length + 3 <= MAX_TYPE_DEPTH) return false;
+  // Each level but a geo type's own and the second of a Nested has a parenthesis: most types are not
+  // parsed again.
+  const nested = type.split("Nested(").length - 1;
+  if (type.split("(").length + nested + 3 <= MAX_TYPE_DEPTH) return false;
   try {
     return levels(parseType(type)) > MAX_TYPE_DEPTH;
   } catch (e) {
