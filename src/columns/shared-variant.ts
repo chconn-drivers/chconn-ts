@@ -81,12 +81,12 @@ function readJsonType(r: ByteReader, depth: number): TypeNode {
   if (maxPaths !== 1024) args.push(setting("max_dynamic_paths", maxPaths));
   // As the server names it: typed paths, SKIPs and SKIP REGEXPs each sorted, without repeats.
   const typed: [string, TypeNode][] = [];
-  for (let n = r.uvarint(); n > 0; n--) typed.push([r.stringWithBom(), readType(r, depth + 1)]);
+  for (let n = r.uvarint(); n > 0; n--) typed.push([r.string(), readType(r, depth + 1)]);
   typed.sort((a, b) => byName(a[0], b[0]));
   for (const [name, t] of typed) args.push({ kind: "named", name, node: t });
   for (const regexp of [false, true]) {
     const values = new Set<string>();
-    for (let n = r.uvarint(); n > 0; n--) values.add(r.stringWithBom());
+    for (let n = r.uvarint(); n > 0; n--) values.add(r.string());
     for (const value of [...values].sort(byName)) args.push({ kind: "skip", regexp, value });
   }
   return node("JSON", args);
@@ -345,7 +345,7 @@ function readValue(t: TypeNode, r: ByteReader, b: Budget, depth: number): unknow
       const typed = jsonTyped(t);
       const leaves: [string, unknown][] = [];
       for (let n = r.uvarint(); n > 0; n--) {
-        const path = r.stringWithBom();
+        const path = r.string();
         const tn = typed.get(path);
         const v =
           tn === undefined
@@ -763,7 +763,7 @@ function json(t: TypeNode, depth: number, b: Budget): Gather {
     add(r, b) {
       const seen = new Set<string>();
       for (let n = r.uvarint(); n > 0; n--) {
-        const path = r.stringWithBom();
+        const path = r.string();
         seen.add(path);
         let g = typed.get(path) ?? dynamicPaths.get(path);
         if (g === undefined) {

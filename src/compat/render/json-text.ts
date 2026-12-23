@@ -1010,13 +1010,10 @@ export function compile(c: Column<unknown>, d: JsonOutputDefaults, v: boolean): 
   if (c instanceof Float32Column || c instanceof Float64Column || c instanceof BFloat16Column) {
     return float(c, d);
   }
-  // StringColumn.at() decodes as `decoder` does, faster (an ASCII column in one decode), except
-  // that it drops a leading byte order mark: a column with one decodes its rows here. Without a
-  // U+FFFD the bytes were valid UTF-8, which validUtf8 decodes the same.
+  // Without a U+FFFD the bytes were valid UTF-8, which validUtf8 decodes the same.
   if (c instanceof StringColumn) {
-    const bom = c.hasBomRow();
-    const at = bom ? (row: number) => decoder.decode(c.bytesAt(row)) : (row: number) => c.at(row);
-    if (!v) return bom ? plain(at) : plain(at, undefined, (out, from, to) => c.fill(out, from, to));
+    const at = (row: number) => c.at(row);
+    if (!v) return plain(at, undefined, (out, from, to) => c.fill(out, from, to));
     return plain((row) => {
       const s = at(row);
       return s.includes("\uFFFD") ? validUtf8(c.bytesAt(row)) : s;

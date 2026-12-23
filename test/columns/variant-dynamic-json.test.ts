@@ -890,6 +890,21 @@ describe("Variant, Dynamic and JSON edge cases", () => {
     expect(roundTrip(c).out.at(0)).toEqual({ "﻿a": 1n, a: 2n });
   });
 
+  it("keeps a leading byte order mark in values and Enum names", () => {
+    const text = "\uFEFFa";
+    for (const type of ["JSON", "JSON(max_dynamic_paths=0)", "JSON(s String)"]) {
+      const c = createColumn(type);
+      c.append({ s: text, l: [text, "\uFEFF"] });
+      expect(all(roundTrip(c).out), type).toEqual([{ s: text, l: [text, "\uFEFF"] }]);
+    }
+    const lc = createColumn("LowCardinality(String)");
+    for (const v of [text, "a"]) lc.append(v);
+    expect(all(roundTrip(lc).out)).toEqual([text, "a"]);
+    const name = [...Buffer.from(text)];
+    const e = new Uint8Array([0x17, 2, name.length, ...name, 1, 1, 0x61, 2, 1]);
+    expect(decodeSharedValue(e)).toEqual({ type: `Enum8('${text}' = 1, 'a' = 2)`, value: text });
+  });
+
   it("orders variants and JSON paths by UTF-8 bytes, as the server does", () => {
     const v = createColumn("Variant(Enum8('\u{10000}' = 1), Enum8('' = 1))") as VariantColumn;
     expect(v.variants.map((c) => c.type)).toEqual(["Enum8('' = 1)", "Enum8('\u{10000}' = 1)"]);

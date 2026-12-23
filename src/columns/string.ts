@@ -4,7 +4,8 @@ import type { Column } from "./column.js";
 import { FixedStorage } from "./numeric.js";
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// ignoreBOM: a leading byte order mark is part of the value.
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const fatal = new TextDecoder("utf-8", { fatal: true });
 const MAX_BYTES = 0xffffffff;
 /** Rows a non-ASCII column's first rows are averaged over to tell if they are mostly long. */
@@ -117,21 +118,6 @@ export class StringColumn implements Column<string> {
   bytesAt(i: number): Uint8Array {
     this.checkIndex(i);
     return this.data.subarray(this.start(i), this.ends[i]);
-  }
-
-  /**
-   * @internal Whether a row starts with a UTF-8 byte order mark, which `at()` drops (as a
-   * TextDecoder does).
-   */
-  hasBomRow(): boolean {
-    const data = this.data;
-    for (let i = 0; i < this.len; i++) {
-      const s = this.start(i);
-      if ((this.ends[i] as number) - s >= 3 && data[s] === 0xef && data[s + 1] === 0xbb) {
-        if (data[s + 2] === 0xbf) return true;
-      }
-    }
-    return false;
   }
 
   append(value: string): void {
@@ -290,8 +276,7 @@ export class StringColumn implements Column<string> {
    * The decoded column's rows as one string, setting `textEnds`, or null when they must be
    * decoded one by one. All ASCII: one decode, offsets as bytes. Otherwise valid UTF-8 decoded
    * at once gives each row's characters as decoding it alone does, provided every varint is one
-   * byte (ASCII, so no character spans two rows) and no row starts with a byte order mark
-   * (TextDecoder drops one at the start of each decode); offsets are counted in UTF-16 units.
+   * byte (ASCII, so no character spans two rows); offsets are counted in UTF-16 units.
    */
   private decodeAll(): string | null {
     const data = this.data;
@@ -318,14 +303,6 @@ export class StringColumn implements Column<string> {
       if (i === SAMPLE_ROWS && u > SAMPLE_ROWS * (SHORT_READ + 1)) return null;
       u++;
       const end = ends[i] as number;
-      if (
-        end - pos >= 3 &&
-        data[pos] === 0xef &&
-        data[pos + 1] === 0xbb &&
-        data[pos + 2] === 0xbf
-      ) {
-        return null;
-      }
       for (; pos < end; pos++) {
         const b = data[pos] as number;
         // A lead byte starts a character; four-byte ones are two UTF-16 units.
