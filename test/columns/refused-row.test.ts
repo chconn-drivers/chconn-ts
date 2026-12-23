@@ -155,3 +155,29 @@ describe("a refused row leaves nothing", () => {
     expect(bytesOf(d)).toEqual(before);
   });
 });
+
+it("a LowCardinality(FixedString) refuses other lengths, also of a value it holds", () => {
+  const b = (s: string) => new TextEncoder().encode(s);
+  const wrong = ["wxyz", "wx", "", "wxy\0", "wxywxy"].map(b);
+  const types: [type: string, row: (v: Uint8Array) => unknown][] = [
+    ["LowCardinality(FixedString(3))", (v) => v],
+    ["LowCardinality(Nullable(FixedString(3)))", (v) => v],
+    ["Array(LowCardinality(FixedString(3)))", (v) => [b("wxy"), v]],
+    ["Array(LowCardinality(Nullable(FixedString(3))))", (v) => [null, b("wxy"), v]],
+    ["Map(LowCardinality(FixedString(3)), UInt8)", (v) => new Map([[v, 1]])],
+  ];
+  for (const [type, row] of types) {
+    const made = createColumn(type);
+    made.append(row(b("wxy")));
+    // With the dictionary it built, and with one it read.
+    for (const c of [made, read(type, bytesOf(made), 1)]) {
+      const before = bytesOf(c);
+      for (const v of wrong) {
+        expect(() => c.append(row(v)), type).toThrow(`expected 3 bytes, got ${v.length}`);
+      }
+      expect(bytesOf(c), type).toEqual(before);
+      c.append(row(b("wxy")));
+      expect(all(c), type).toEqual([row(b("wxy")), row(b("wxy"))]);
+    }
+  }
+});
