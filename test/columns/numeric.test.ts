@@ -276,9 +276,9 @@ describe("integer range checks", () => {
     }
   });
 
-  it("Float32 and Float64 accept any number", () => {
+  it("Float32 and Float64 accept any number that fits", () => {
     for (const col of [new Float32Column(), new Float64Column()]) {
-      for (const v of [1.5, -1e300, Number.NaN, Number.POSITIVE_INFINITY]) col.append(v);
+      for (const v of [1.5, -1e30, Number.NaN, Number.POSITIVE_INFINITY]) col.append(v);
       expect(col.length).toBe(4);
     }
   });

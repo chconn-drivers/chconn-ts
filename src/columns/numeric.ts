@@ -219,9 +219,20 @@ class FloatColumn<A extends Float32Array | Float64Array> extends FixedColumn<A> 
   }
 }
 
+/** From this number on, rounding to a Float32 gives Infinity. */
+const FLOAT32_OVERFLOW = 2 ** 128 - 2 ** 103;
+
 export class Float32Column extends FloatColumn<Float32Array> {
   constructor() {
     super(Float32Array, "Float32");
+  }
+
+  protected override store(value: number): number {
+    // The usual number first.
+    if (typeof value === "number" && value < FLOAT32_OVERFLOW && value > -FLOAT32_OVERFLOW)
+      return value;
+    if (Number.isFinite(value)) throw new RangeError(`${value} is out of range for Float32`);
+    return super.store(value);
   }
 }
 

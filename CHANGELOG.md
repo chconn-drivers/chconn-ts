@@ -16,6 +16,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 - An error of a value that `append` refuses names the row, and that of an `InsertStream` the column too: `300 is not a valid UInt8 (column "n", row 5)`. That of a value in a `JSON` names its path: `(path "a.b", row 5)`. Its class is the same, and its `cause` is the error without them.
 - A row that `append` refuses leaves nothing in the column: the dictionary keys of a `LowCardinality` inside another type, and the dynamic paths and types of a `JSON` or `Dynamic`, that its first values had added stayed in the block.
 - A `String` or `FixedString` value with an unpaired surrogate is a RangeError: UTF-8 has none, and it was stored as U+FFFD.
+- A finite number too large for a `Float32` or `BFloat16` is a RangeError: it was stored as infinity. `Infinity` itself is taken as before.
 - A `LowCardinality` refuses a value of the wrong kind that has the dictionary key of one it holds, such as `5000` in a `LowCardinality(DateTime)` that holds `new Date(5000)`: it was stored as that value.
 - A `LowCardinality` of floats keeps `-0` and `0` apart, as the server does: the second one of a block was stored as the first.
 - An array of `[key, value]` pairs for a `Map` that has a key twice is a RangeError: both were stored, and reading gave only the last.

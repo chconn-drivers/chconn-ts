@@ -20,6 +20,8 @@ export class BFloat16Column extends FixedColumn<Uint16Array> {
   protected override store(value: number): number {
     if (typeof value !== "number") throw new RangeError(`${String(value)} is not a valid BFloat16`);
     f32[0] = value;
+    if (Number.isFinite(value) && !Number.isFinite(f32[0]))
+      throw new RangeError(`${value} is out of range for BFloat16`);
     return (bits[0] as number) >>> 16;
   }
 }

@@ -142,6 +142,19 @@ describe("a value that would be stored as another", () => {
     expect(() => new FixedStringColumn(80).appendString(s)).toThrow(RangeError);
   });
 
+  it.each([
+    ["Float32", 3.4028234663852886e38, [3.402823669209385e38, -1e39, Number.MAX_VALUE]],
+    ["BFloat16", 3.3895313892515355e38, [1e39, -Number.MAX_VALUE]],
+  ] as const)("%s refuses a number that would be infinite", (type, max, wrong) => {
+    const c = createColumn(type);
+    for (const v of wrong) {
+      expect(() => c.append(v)).toThrow(new RangeError(`${v} is out of range for ${type} (row 0)`));
+    }
+    const good = [max, -max, Infinity, -Infinity, Number.NaN, 0, -0, 1e-60];
+    for (const v of good) c.append(v);
+    expect(good.map((_, i) => c.at(i))).toEqual([...good.slice(0, -1), 0]);
+  });
+
   it.each(["Float32", "Float64", "BFloat16", "Nullable(Float64)"])(
     "LowCardinality(%s) keeps -0 and 0",
     (type) => {
