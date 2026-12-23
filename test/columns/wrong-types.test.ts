@@ -187,6 +187,31 @@ describe("a value that would be stored as another", () => {
     expect(c.dictionary.length).toBe(1);
   });
 
+  it("takes pairs for a Map from an iterable that reuses its array", () => {
+    const c = createColumn("Map(String, UInt8)");
+    const pairs = function* (last: number) {
+      const pair: [string, number] = ["a", 1];
+      yield pair;
+      pair[0] = "b";
+      pair[1] = last;
+      yield pair;
+    };
+    c.append(pairs(2));
+    expect(() => c.append(pairs(300))).toThrow("300");
+    c.append(pairs(3));
+    expect([c.at(0), c.at(1), c.length]).toEqual([
+      new Map([
+        ["a", 1],
+        ["b", 2],
+      ]),
+      new Map([
+        ["a", 1],
+        ["b", 3],
+      ]),
+      2,
+    ]);
+  });
+
   it("Map refuses pairs with a key given twice", () => {
     const c = createColumn("Map(String, UInt8)");
     const message = 'Map(String, UInt8) has the key "same" twice (row 0)';

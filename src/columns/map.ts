@@ -3,15 +3,12 @@ import { atRow } from "./append-error.js";
 import { Offsets } from "./array.js";
 import type { Column } from "./column.js";
 
-/** The [key, value] pairs of `v`, an array of them or another iterable; undefined if it has none. */
-function pairsOf(v: unknown): [unknown, unknown][] | undefined {
-  if (
-    typeof v === "string" ||
-    typeof (v as Iterable<unknown> | null)?.[Symbol.iterator] !== "function"
-  )
-    return undefined;
-  const pairs = Array.isArray(v) ? v : [...(v as Iterable<unknown>)];
-  return pairs.every((e) => Array.isArray(e) && e.length === 2) ? pairs : undefined;
+/** Whether `v` is an iterable that can hold [key, value] pairs. */
+function isIterable(v: unknown): v is Iterable<unknown> {
+  return (
+    typeof v !== "string" &&
+    typeof (v as Iterable<unknown> | null)?.[Symbol.iterator] === "function"
+  );
 }
 
 /**
@@ -54,17 +51,19 @@ export class MapColumn<K, V> implements Column<Map<K, V>> {
   }
 
   append(value: Map<K, V>): void {
-    const pairs = value instanceof Map ? value : (pairsOf(value) as [K, V][] | undefined);
-    if (pairs === undefined) {
-      throw atRow(new RangeError(`${this.type} expects a Map`), this.length);
-    }
+    const wrong = () => new RangeError(`${this.type} expects a Map`);
+    if (!isIterable(value)) throw atRow(wrong(), this.length);
+    const isMap = value instanceof Map;
     const before = this.keyColumn.length;
     try {
-      for (const [k, v] of pairs) {
+      // Each pair is stored before the next is asked for: an iterable may reuse its array.
+      for (const pair of value as Iterable<[K, V]>) {
+        if (!isMap && !(Array.isArray(pair) && pair.length === 2)) throw wrong();
+        const [k, v] = pair;
         this.keyColumn.append(k);
         this.valueColumn.append(v);
       }
-      if (!this.exactKeys || !(value instanceof Map)) this.checkKeys(before);
+      if (!this.exactKeys || !isMap) this.checkKeys(before);
     } catch (e) {
       this.keyColumn.truncate(before);
       this.valueColumn.truncate(before);
