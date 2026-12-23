@@ -382,6 +382,22 @@ describe("compat query() over HTTP equals the official client", () => {
     const settings = { max_block_size: "1000" };
 
     /**
+     * Expects `got` to be the official client's error. That client finds the error only where the
+     * last chunk of the response holds all of it, which the network decides.
+     */
+    const expectSameError = (got: Error, want: Error): void => {
+      expect(fields(got)).toEqual({
+        ctor: "ClickHouseError",
+        message: expect.stringMatching(/^mid stream: while executing/),
+        code: "395",
+        type: "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
+      });
+      if ((want as { code?: unknown }).code === "395") {
+        expect(fields(got)).toEqual({ ...fields(want), ctor: "ClickHouseError" });
+      }
+    };
+
+    /**
      * Version rule TAGGED_HTTP_EXCEPTION: 25.8 writes the exception into the body and drops the
      * connection, and both clients pass that on. A row format's stream ends with a
      * `{"exception": …}` row (JSONEachRow) or fails with ECONNRESET (CSV); `JSON` has an
@@ -440,8 +456,7 @@ describe("compat query() over HTTP equals the official client", () => {
         const got = await run(c);
         const want = await run(o);
         expect(got.err).toBeInstanceOf(ClickHouseError);
-        expect(fields(got.err)).toEqual({ ...fields(want.err), ctor: "ClickHouseError" });
-        expect(got.err.message).toMatch(/^mid stream: while executing/);
+        expectSameError(got.err, want.err);
         expect(got.rows).toBeGreaterThan(0);
         expect(got.rows).toBeLessThanOrEqual(30000);
         // The connection was released.
@@ -463,7 +478,7 @@ describe("compat query() over HTTP equals the official client", () => {
       const q = { query, format: "JSONEachRow" as const, clickhouse_settings: settings };
       const got = await caught((await c.query(q)).json());
       const want = await caught((await o.query(q)).json());
-      expect(fields(got)).toEqual(fields(want));
+      expectSameError(got, want);
     });
 
     it("text() and JSON json(): ClickHouseError (the official client: Error('aborted'), documented)", async () => {
