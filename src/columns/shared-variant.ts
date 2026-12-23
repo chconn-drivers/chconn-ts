@@ -200,7 +200,12 @@ export function objectFromPaths(leaves: [path: string, value: unknown][]): Recor
   const out: Record<string, unknown> = {};
   /** Objects made here of paths, unlike an object that is the value of a path. */
   const made = new Set<unknown>();
+  let before: string | undefined;
   for (const [path, value] of leaves) {
+    if (path === before) {
+      throw new DecodeError(`JSON paths that are not valid UTF-8 read as the same path ${path}`);
+    }
+    before = path;
     const parts = path.split(".");
     let cur = out;
     let i = 0;

@@ -184,7 +184,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
   /** `skipRegexp` compiled, on the first append that needs it. */
   private skipRe: RegExp[] | undefined;
   private dynamic = new Map<string, DynamicColumn>();
-  /** The bytes of the dynamic paths as the server sent them, which may not be valid UTF-8. */
+  /** The bytes of the dynamic paths that are not valid UTF-8, as the server sent them. */
   private pathBytes = new Map<string, Uint8Array>();
   private shared = new MapColumn(new StringColumn(), new StringColumn());
   private readonly maxDynamicPaths: number;
@@ -269,7 +269,10 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     const dynamicValues = new Map<string, VariantValue>();
     this.flatten(value, undefined, typedValues, dynamicValues);
     // A block's paths start over: a reset column keeps the last block's for decoding only.
-    if (this.rows === 0) this.dynamic.clear();
+    if (this.rows === 0) {
+      this.dynamic.clear();
+      this.pathBytes.clear();
+    }
     const rows = this.rows;
     const added: string[] = [];
     let shared: [path: string, value: Uint8Array][] | undefined;
@@ -293,6 +296,8 @@ export class JsonColumn implements Column<Record<string, unknown>> {
           for (let i = 0; i < rows; i++) d.appendDefault();
           this.dynamic.set(path, d);
           added.push(path);
+        } else if (this.pathBytes.has(path)) {
+          throw new RangeError(`JSON path ${path} is one of this block's that is not valid UTF-8`);
         }
         this.dynamic.get(path)?.append(v);
       }
@@ -400,16 +405,17 @@ export class JsonColumn implements Column<Record<string, unknown>> {
         throw new DecodeError(`unsupported JSON serialization version ${version}`);
       }
       if (version === V1) r.uvarint(); // max dynamic paths
-      const paths: string[] = [];
+      const paths = new Set<string>();
       const pathBytes = new Map<string, Uint8Array>();
       for (let n = r.uvarint(); n > 0; n--) {
         const b = r.stringBytes();
         const p = pathDecoder.decode(b);
-        if (pathBytes.has(p)) {
+        if (paths.has(p)) {
           throw new DecodeError(`JSON paths that are not valid UTF-8 read as the same path ${p}`);
         }
-        paths.push(p);
-        pathBytes.set(p, b.slice());
+        paths.add(p);
+        if (p.includes("\uFFFD") && byBytes(pathEncoder.encode(p), b) !== 0)
+          pathBytes.set(p, b.slice());
       }
       for (const c of this.typed) c.readPrefix(r);
       const dynamic = new Map<string, DynamicColumn>();
@@ -434,7 +440,14 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     w.u64(V1);
     w.uvarint(paths.length);
     w.uvarint(paths.length);
-    for (const p of paths) w.string(p);
+    for (const p of paths) {
+      const b = this.pathBytes.get(p);
+      if (b === undefined) w.string(p);
+      else {
+        w.uvarint(b.length);
+        w.bytes(b);
+      }
+    }
     for (const c of this.typed) c.writePrefix(w);
     for (const p of paths) this.dynamic.get(p)?.writePrefix(w);
     this.shared.writePrefix(w);
@@ -512,6 +525,8 @@ export class JsonColumn implements Column<Record<string, unknown>> {
 
   /** Dynamic paths in the order they are written: sorted, as the server writes them. */
   private dynamicPaths(): string[] {
-    return [...this.dynamic.keys()].sort(byName);
+    const paths = [...this.dynamic.keys()];
+    if (this.pathBytes.size === 0) return paths.sort(byName);
+    return paths.sort((a, b) => byBytes(this.dynamicPathBytes(a), this.dynamicPathBytes(b)));
   }
 }

@@ -784,6 +784,42 @@ describe("JsonColumn", () => {
     }
   });
 
+  it("keeps the bytes of a path that is not valid UTF-8", () => {
+    // Paths ff, "a", ee 80 80 (U+E000), each an Int8 1, and a shared path fe.
+    const block = (limit: number): JsonColumn => {
+      const w = new ByteWriter();
+      const paths = [[0x61], [0xee, 0x80, 0x80], [0xff]];
+      w.bytes(new Uint8Array([...u64(0), 3, 3, ...paths.flatMap((p) => [p.length, ...p])]));
+      for (const _ of paths) w.bytes(new Uint8Array([...u64(1), 1, 1, ...str("Int8"), ...u64(0)]));
+      for (const _ of paths) w.bytes(new Uint8Array([0, 1]));
+      w.bytes(new Uint8Array([...u64(1), 1, 0xfe, 2, 0x07, 9]));
+      const bytes = w.finish().slice();
+      const c = createColumn(`JSON(max_dynamic_paths=${limit})`) as JsonColumn;
+      const r = new ByteReader(bytes);
+      c.readPrefix(r);
+      c.decode(r, 1);
+      expect(r.remaining()).toBe(0);
+      if (limit === 3) expect(roundTrip(c).bytes).toEqual(bytes);
+      return c;
+    };
+    const c = block(3);
+    // Moved to shared data, in the order of their bytes.
+    const { bytes } = roundTrip(block(1));
+    const shared = [3, 0xee, 0x80, 0x80, 1, 0xfe, 1, 0xff, 2, 7, 1, 2, 7, 9, 2, 7, 1];
+    expect([...bytes.subarray(-shared.length)]).toEqual(shared);
+    // The path U+FFFD is another one, which this block cannot hold next to it.
+    expect(() => c.append({ a: 1, "\uFFFD": 2 })).toThrow(/UTF-8/);
+    expect(c.length).toBe(1);
+    c.append({ a: 1 });
+    expect(c.length).toBe(2);
+    // Both read as U+FFFD: a row must not lose one of them.
+    expect(() => c.at(0)).toThrow(DecodeError);
+    // A new block has only its own paths.
+    c.reset();
+    c.append({ "\uFFFD": 2n });
+    expect(roundTrip(c).bytes.subarray(10, 14)).toEqual(new Uint8Array([3, 0xef, 0xbf, 0xbd]));
+  });
+
   it("refuses an array nested deeper than it reads, wherever the path goes", () => {
     const nested = (depth: number): unknown => {
       let v: unknown = 1n;

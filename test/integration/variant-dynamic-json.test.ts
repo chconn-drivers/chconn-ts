@@ -362,6 +362,34 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
     }
   });
 
+  it("writes back a path that is not valid UTF-8 with its own bytes", async () => {
+    const conn = await open();
+    const t = `chconn_ts_json_bytes_${transport}`;
+    const type = "JSON(max_dynamic_paths=1)";
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    await conn.exec(`CREATE TABLE ${t} (j ${type}) ENGINE = Memory`);
+    // The server refuses such a path in JSON text, not in Native: patch the bytes of valid ones.
+    const w = new ByteWriter();
+    const source = col(type, [{ aX: 1, bX: 2 }]);
+    source.writePrefix(w);
+    source.encode(w);
+    const bytes = w.finish().map((b) => (b === 0x58 ? 0xff : b));
+    const j = createColumn(type);
+    const r = new ByteReader(bytes);
+    j.readPrefix(r);
+    j.decode(r, 1);
+    await conn.insert(`INSERT INTO ${t} VALUES`, { j });
+    const read = createColumn(type);
+    for await (const b of await conn.query(`SELECT j FROM ${t}`, { into: [read] })) {
+      expect(b.rows).toBe(1);
+    }
+    await conn.insert(`INSERT INTO ${t} VALUES`, { j: read });
+    const paths = "SELECT arrayMap(p -> hex(p), arraySort(JSONAllPaths(j)))";
+    const want = [["61FF", "62FF"]];
+    expect(await rows(conn, `${paths} FROM ${t}`)).toEqual([want, want]);
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
   it("moves values of every type to shared data as the server encodes them", async () => {
     const conn = await open();
     const point = "(1.5, 2)::Point";
