@@ -593,6 +593,116 @@ describe("JsonColumn", () => {
     expect(all(c)).toEqual([{ b: "x" }, { b: "y", d: 2n }]);
   });
 
+  it("writes a block read with more dynamic paths than its limit within the limit", () => {
+    // JSON(max_dynamic_paths=N) blocks as another client may have written them: read under a type
+    // of a lower limit, whose shared data they then do not fill.
+    const typed = "t Array(UInt8)";
+    const rows = [
+      { t: [1], a: 1n, b: "x", c: [1n, 2n], d: { e: 1.5 } },
+      { t: [], b: true, z: new Date(5) },
+      { t: [2] },
+      { t: [3], a: "s", c: 7n, d: { e: "y" } },
+    ];
+    const over = (limit: number): JsonColumn => {
+      const source = createColumn(`JSON(${typed})`);
+      for (const r of rows) source.append(r);
+      const w = new ByteWriter();
+      source.writePrefix(w);
+      source.encode(w);
+      const c = createColumn(`JSON(max_dynamic_paths=${limit}, ${typed})`) as JsonColumn;
+      const r = new ByteReader(w.finish().slice());
+      c.readPrefix(r);
+      c.decode(r, rows.length);
+      return c;
+    };
+    for (const limit of [0, 1, 3, 5, 6]) {
+      const c = over(limit);
+      expect(c.dynamicColumns.size).toBe(5);
+      const { bytes, out } = roundTrip(c);
+      // V1, max dynamic paths, dynamic paths.
+      const n = Math.min(limit, 5);
+      expect([...bytes.subarray(0, 10)]).toEqual([...u64(0), n, n]);
+      const read = out as JsonColumn;
+      expect([...read.dynamicColumns.keys()]).toEqual(["a", "b", "c", "d.e", "z"].slice(0, n));
+      for (let i = 0; i < rows.length; i++) {
+        const keys = [...read.sharedData.at(i).keys()];
+        expect(keys).toEqual(keys.toSorted());
+      }
+      expect(all(out)).toEqual(rows);
+      expect(all(c)).toEqual(rows);
+      // As the same rows appended to a column with that limit, but for which paths came first.
+      if (limit === 0) {
+        const want = createColumn(c.type);
+        for (const r of rows) want.append(r);
+        expect(roundTrip(want).bytes).toEqual(bytes);
+      }
+      c.append({ t: [], a: 5n, new: "n" });
+      expect(roundTrip(c).out.at(rows.length)).toEqual({ t: [], a: 5n, new: "n" });
+    }
+    // A JSON inside another column, with no rows of its own.
+    const empty = over(1);
+    empty.truncate(0);
+    const w = new ByteWriter();
+    empty.writePrefix(w);
+    expect([...w.finish().subarray(0, 10)]).toEqual([...u64(0), 1, 1]);
+  });
+
+  it("moves values of any type to shared data as their binary values", () => {
+    const values: [type: string, value: unknown][] = [
+      ["Array(Nullable(Int32))", [1, null]],
+      ["Array(LowCardinality(Nullable(String)))", ["a", null, "a"]],
+      ["Array(LowCardinality(String))", ["b", "b"]],
+      ["Map(String, Array(UInt8))", new Map([["k", [1, 2]]])],
+      ["Tuple(a Int8, `b c` String)", { a: 1, "b c": "x" }],
+      ["Tuple(UInt64, Tuple())", [1n, []]],
+      ["Nested(a Int8, b String)", [{ a: 1, b: "x" }]],
+      ["Point", [1, 2]],
+      ["MultiPolygon", [[[[1, 2]]]]],
+      ["Array(Variant(Int8, String))", [{ type: "String", value: "v" }, null]],
+      ["Array(Dynamic(max_types=3))", [{ type: "Int8", value: 1 }, null]],
+      ["Enum8('a' = -1, 'b' = 2)", "a"],
+      ["Enum16('a' = 300)", "a"],
+      ["Decimal(9, 2)", "-1.25"],
+      ["Decimal(60, 3)", "1.250"],
+      ["DateTime", new Date(1000)],
+      ["DateTime('UTC')", new Date(1000)],
+      ["DateTime64(9, 'UTC')", new Date(1001)],
+      ["FixedString(3)", new Uint8Array([1, 2, 255])],
+      ["IntervalDay", 3n],
+      ["Time64(6)", -5n],
+      ["UUID", "00000000-0000-0000-0000-000000000001"],
+      ["JSON(max_dynamic_paths=2, a UInt8, SKIP s, SKIP REGEXP '^r')", { a: 1, b: { c: "x" } }],
+    ];
+    const type = "JSON(max_dynamic_paths=0)";
+    const w = new ByteWriter();
+    w.bytes(new Uint8Array([...u64(0), values.length, values.length]));
+    const names = values.map((_, i) => `p${String(i).padStart(2, "0")}`);
+    for (const n of names) w.string(n);
+    const cols = values.map(([t, value]) => {
+      const d = new DynamicColumn();
+      d.append({ type: t, value });
+      d.append(null);
+      return d;
+    });
+    for (const d of cols) d.writePrefix(w);
+    for (const d of cols) d.encode(w);
+    w.bytes(new Uint8Array(16)); // no shared data in two rows
+    const c = createColumn(type) as JsonColumn;
+    const r = new ByteReader(w.finish().slice());
+    c.readPrefix(r);
+    c.decode(r, 2);
+    expect(r.remaining()).toBe(0);
+    const want = all(c);
+    const out = roundTrip(c).out as JsonColumn;
+    expect(out.dynamicColumns.size).toBe(0);
+    expect(all(out)).toEqual(want);
+    values.forEach(([t], i) => {
+      const b = (out.sharedData.valueColumn as StringColumn).bytesAt(i);
+      expect(decodeSharedValue(b)?.type).toBe(t);
+      expect(sharedValueColumn(b)?.type).toBe(t);
+    });
+  });
+
   it("keeps nothing of a row refused half-way in the rows after it", () => {
     const bad = Symbol("bad");
     for (const [type, good, half] of [

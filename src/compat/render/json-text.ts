@@ -12,7 +12,7 @@ import { DynamicColumn } from "../../columns/dynamic.js";
 import { EnumColumn } from "../../columns/enum.js";
 import { IntervalColumn } from "../../columns/interval.js";
 import { IPv6Column } from "../../columns/ip.js";
-import { JsonColumn } from "../../columns/json.js";
+import { byBytes, JsonColumn } from "../../columns/json.js";
 import { LowCardinalityColumn } from "../../columns/low-cardinality.js";
 import { MapColumn } from "../../columns/map.js";
 import { NothingColumn } from "../../columns/nothing.js";
@@ -825,17 +825,6 @@ function shared(c: SharedVariantColumn, d: JsonOutputDefaults, v: boolean): Rend
   };
 }
 
-/** Byte order, as the server sorts JSON paths. */
-function byBytes(a: Uint8Array, b: Uint8Array): number {
-  const n = Math.min(a.length, b.length);
-  for (let i = 0; i < n; i++) {
-    const x = a[i] as number;
-    const y = b[i] as number;
-    if (x !== y) return x - y;
-  }
-  return a.length - b.length;
-}
-
 const encoder = new TextEncoder();
 
 /** One JSON row as a tree: each key a leaf (renderer, row) or an object, in print order. */
@@ -850,7 +839,7 @@ type JsonTree = [key: string, node: JsonTree | [Renderer, number]][];
 function json(c: JsonColumn, d: JsonOutputDefaults, v: boolean): Renderer {
   const typed = c.typedColumns.map(([p, col]) => [encoder.encode(p), compile(col, d, v)] as const);
   const dynamic = [...c.dynamicColumns].map(
-    ([p, col]) => [c.dynamicPathBytes(p) ?? encoder.encode(p), compile(col, d, v), col] as const,
+    ([p, col]) => [c.dynamicPathBytes(p), compile(col, d, v), col] as const,
   );
   const sharedData = c.sharedData;
   const keys = sharedData.keyColumn as StringColumn;

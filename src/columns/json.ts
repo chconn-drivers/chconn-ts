@@ -1,16 +1,18 @@
 import { DecodeError } from "../errors.js";
-import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { type ByteReader, ByteWriter } from "../internal/bytes.js";
 import type { Column } from "./column.js";
 import { DynamicColumn } from "./dynamic.js";
 import { MapColumn } from "./map.js";
 import { NullableColumn } from "./nullable.js";
 import { decodeSharedValue, encodeSharedValue, objectFromPaths } from "./shared-variant.js";
+import { sharedValueWriter } from "./shared-write.js";
 import { StringColumn } from "./string.js";
 import { quote, quoteIdent, quoteJsonPath } from "./type-parser.js";
 import { byName, VariantColumn, type VariantValue } from "./variant.js";
 
 /** Path names keep a leading byte order mark: `\uFEFFa` and `a` are two paths. */
 const pathDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+const pathEncoder = new TextEncoder();
 
 /** UTF-8 has none: two such paths would be written as the same one. */
 const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
@@ -28,6 +30,16 @@ const V1 = 0n;
 const STRING = 1n;
 const V2 = 2n;
 const FLATTENED = 3n;
+
+/** @internal Byte order, as the server sorts JSON paths. */
+export function byBytes(a: Uint8Array, b: Uint8Array): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const d = (a[i] as number) - (b[i] as number);
+    if (d !== 0) return d;
+  }
+  return a.length - b.length;
+}
 
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
@@ -216,9 +228,9 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     return this.dynamic;
   }
 
-  /** @internal The bytes of a dynamic path as the server sent them, where it did. */
-  dynamicPathBytes(path: string): Uint8Array | undefined {
-    return this.pathBytes.get(path);
+  /** @internal The bytes of a dynamic path: as the server sent them, where it did. */
+  dynamicPathBytes(path: string): Uint8Array {
+    return this.pathBytes.get(path) ?? pathEncoder.encode(path);
   }
 
   /** @internal Shared data: Map(String, String) of each row's paths and binary values. */
@@ -416,6 +428,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
 
   /** @internal Writes the V1 prefix, as the server sends it to this client. */
   writePrefix(w: ByteWriter): void {
+    if (this.dynamic.size > this.maxDynamicPaths) this.limitPaths();
     const paths = this.dynamicPaths();
     w.u64(V1);
     w.uvarint(paths.length);
@@ -446,6 +459,54 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     for (const c of this.typed) c.encode(w);
     for (const p of this.dynamicPaths()) this.dynamic.get(p)?.encode(w);
     this.shared.encode(w);
+  }
+
+  /**
+   * Moves the dynamic paths past max_dynamic_paths, which only a block that was read has, to shared
+   * data: a server before 26.8 can stop on an insert of blocks with more. The first ones stay.
+   */
+  private limitPaths(): void {
+    const dynamic = new Map([...this.dynamic].slice(0, this.maxDynamicPaths));
+    const moved = [...this.dynamic]
+      .slice(this.maxDynamicPaths)
+      .map(([p, d]) => ({
+        path: this.dynamicPathBytes(p),
+        discriminators: d.variant.discriminators,
+        write: sharedValueWriter(d),
+      }))
+      .sort((a, b) => byBytes(a.path, b.path));
+    const keys = new StringColumn();
+    const values = new StringColumn();
+    const shared = new MapColumn(keys, values);
+    const oldKeys = this.shared.keyColumn as StringColumn;
+    const oldValues = this.shared.valueColumn as StringColumn;
+    const offsets = this.shared.offsets;
+    const w = new ByteWriter();
+    let j = 0;
+    for (let i = 0; i < this.rows; i++) {
+      const end = Number(offsets[i]);
+      // Both are sorted by path.
+      const copyUntil = (path?: Uint8Array): void => {
+        for (; j < end; j++) {
+          const key = oldKeys.bytesAt(j);
+          if (path !== undefined && byBytes(key, path) > 0) return;
+          keys.appendBytes(key);
+          values.appendBytes(oldValues.bytesAt(j));
+        }
+      };
+      for (const m of moved) {
+        if (m.discriminators[i] === 255) continue; // NULL: the row lacks the path
+        copyUntil(m.path);
+        w.reset();
+        m.write(w, i);
+        keys.appendBytes(m.path);
+        values.appendBytes(w.finish());
+      }
+      copyUntil();
+      shared.appendDefault(); // ends the row
+    }
+    this.dynamic = dynamic;
+    this.shared = shared;
   }
 
   /** Dynamic paths in the order they are written: sorted, as the server writes them. */

@@ -7,7 +7,9 @@ import { DynamicColumn } from "../../src/columns/dynamic.js";
 import { createColumn } from "../../src/columns/factory.js";
 import { inferJsonValue } from "../../src/columns/json.js";
 import { encodeSharedValue, SharedVariantColumn } from "../../src/columns/shared-variant.js";
+import { sharedValueWriter } from "../../src/columns/shared-write.js";
 import { ConnectionError, DecodeError } from "../../src/errors.js";
+import { ByteReader, ByteWriter } from "../../src/internal/bytes.js";
 import { TRANSPORTS, urlOf } from "./transports.js";
 
 // Variant, Dynamic and JSON need no setting on 25.8, 26.3 or 26.8. At this client's protocol
@@ -359,6 +361,68 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
     }
   });
 
+  it("moves values of every type to shared data as the server encodes them", async () => {
+    const conn = await open();
+    const point = "(1.5, 2)::Point";
+    const settings = { enable_time_time64_type: 1, allow_suspicious_low_cardinality_types: 1 };
+    for (const expr of [
+      "[1, NULL]::Array(Nullable(Int32))",
+      "['a', NULL, 'a', 'b']::Array(LowCardinality(Nullable(String)))",
+      "['b', 'b']::Array(LowCardinality(String))",
+      "map('k', [1, 2], 'l', [])::Map(String, Array(UInt8))",
+      "(1, 'x')::Tuple(a Int8, `b c` String)",
+      "(1, tuple())::Tuple(UInt64, Tuple())",
+      "[(1, 'x')]::Nested(a Int8, b String)",
+      point,
+      `[${point}]::Ring`,
+      `[${point}]::LineString`,
+      `[[${point}]]::Polygon`,
+      `[[[${point}]]]::MultiPolygon`,
+      `[${point}]::Array(Point)`,
+      "['v'::Variant(Int8, String), NULL]::Array(Variant(Int8, String))",
+      "[1::Int8::Dynamic(max_types=3), NULL]::Array(Dynamic(max_types=3))",
+      "'a'::Enum8('a' = -1, 'b' = 2)",
+      "'a'::Enum16('a' = 300)",
+      "toDecimal32(-1.25, 2)",
+      "toDecimal64(-1.25, 2)",
+      "toDecimal128(-1.25, 2)",
+      "toDecimal256(-1.25, 2)",
+      "toDateTime('2024-05-06 07:08:09')",
+      "toDateTime('2024-05-06 07:08:09', 'Asia/Tokyo')",
+      "toDateTime64('2024-05-06 07:08:09.123456789', 9)",
+      "toDateTime64('2024-05-06 07:08:09.123456789', 9, 'Asia/Tokyo')",
+      "toDate('2024-05-06')",
+      "toDate32('1950-05-06')",
+      "'12:13:14'::Time",
+      "'12:13:14.123'::Time64(3)",
+      "toFixedString('\\xff\\0a', 3)",
+      "unhex('ff00')",
+      "INTERVAL 3 DAY",
+      "toInt256(-5)",
+      "toUInt128(5)",
+      "toFloat32(1.5)",
+      "toBFloat16(1.5)",
+      "toUUID('00112233-4455-6677-8899-aabbccddeeff')",
+      "toIPv4('1.2.3.4')",
+      "toIPv6('::1')",
+      `'{"a":1,"b":{"c":"x"},"d":[1]}'::JSON(max_dynamic_paths=1, a UInt8, SKIP s, SKIP REGEXP '^r')`,
+      `['{"b":1}', '{}']::Array(JSON(max_dynamic_types=3))`,
+    ]) {
+      const own = new DynamicColumn();
+      const shared = new DynamicColumn("Dynamic(max_types=0)");
+      const sql = `SELECT (${expr})::Dynamic, (${expr})::Dynamic(max_types=0)`;
+      for await (const b of await conn.query(sql, { settings, into: [own, shared] })) {
+        expect(b.rows).toBe(1);
+      }
+      const bytes = shared.variant.variants.find((c) => c instanceof SharedVariantColumn)?.inner;
+      const w = new ByteWriter();
+      sharedValueWriter(own)(w, 0);
+      expect(Buffer.from(w.finish()).toString("hex"), expr).toBe(
+        Buffer.from(bytes?.bytesAt(0) ?? []).toString("hex"),
+      );
+    }
+  });
+
   for (const engine of ["Memory", "MergeTree ORDER BY id"]) {
     it.each([0, 1, 3, 1024])(
       `inserts blocks with more JSON paths than max_dynamic_paths=%i into ${engine}`,
@@ -467,6 +531,51 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
         settings,
       );
       expect(got).toEqual(want.map((w) => [w, ["Int64"]]));
+      await conn.exec(`DROP TABLE ${t}`);
+      await expectSaneMemory(conn);
+    });
+
+    it(`inserts blocks read with more JSON paths than the type's limit into ${engine}`, async () => {
+      const conn = await open();
+      const type = "JSON(max_dynamic_paths=2)";
+      const t = `chconn_ts_json_over_${transport}`;
+      await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+      await conn.exec(
+        `CREATE TABLE ${t} (id UInt32, j ${type}, a Array(${type})) ENGINE = ${engine}`,
+      );
+      const over = (typeName: string, source: Column<unknown>): Column<unknown> => {
+        const w = new ByteWriter();
+        source.writePrefix(w);
+        source.encode(w);
+        const c = createColumn(typeName);
+        const r = new ByteReader(w.finish().slice());
+        c.readPrefix(r);
+        c.decode(r, source.length);
+        return c;
+      };
+      const ids = [...Array(60).keys()];
+      const ins = await conn.insertStream(`INSERT INTO ${t} VALUES`);
+      for (const block of [ids.slice(0, 30), ids.slice(30)]) {
+        const j = over(type, col("JSON", block.map(pastLimitRow)));
+        const lists = block.map((i) => [pastLimitRow(i), pastLimitRow(i + 1000)]);
+        const a = over(`Array(${type})`, col("Array(JSON)", lists));
+        // The prefix moves the paths: check it before a server sees the block.
+        const w = new ByteWriter();
+        j.writePrefix(w);
+        expect([...w.finish().subarray(8, 10)]).toEqual([2, 2]);
+        await ins.write({ id: col("UInt32", block), j, a });
+      }
+      await ins.end();
+      if (engine !== "Memory") await conn.exec(`OPTIMIZE TABLE ${t} FINAL`);
+      const text = (i: number) => col("JSON", [pastLimitRow(i)]).at(0);
+      expect(await rows(conn, `SELECT j, a FROM ${t} ORDER BY id`)).toEqual(
+        ids.map((i) => [text(i), [text(i), text(i + 1000)]]),
+      );
+      // The server finds the moved paths.
+      expect(await rows(conn, `SELECT id FROM ${t} WHERE j.id::Int64 != id`)).toEqual([]);
+      expect(await rows(conn, `SELECT j.arr::Array(Int64) FROM ${t} WHERE id = 35`)).toEqual([
+        [[35n, -1n]],
+      ]);
       await conn.exec(`DROP TABLE ${t}`);
       await expectSaneMemory(conn);
     });

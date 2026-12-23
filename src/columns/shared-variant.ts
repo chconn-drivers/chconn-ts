@@ -34,9 +34,9 @@ const SIMPLE = new Map<number, string>([
   [0x31, "BFloat16"],
   [0x32, "Time"],
 ]);
-const SIMPLE_TAGS = new Map([...SIMPLE].map(([tag, name]) => [name, tag]));
-const DECIMAL_BITS = [0x19, 0x1a, 0x1b, 0x1c];
-const INTERVAL_KINDS = [
+export const SIMPLE_TAGS = new Map([...SIMPLE].map(([tag, name]) => [name, tag]));
+export const DECIMAL_BITS = [0x19, 0x1a, 0x1b, 0x1c];
+export const INTERVAL_KINDS = [
   "Nanosecond",
   "Microsecond",
   "Millisecond",
@@ -57,7 +57,7 @@ const UNSUPPORTED = new Map<number, string>([
   [0x2e, "SimpleAggregateFunction"],
 ]);
 /** The geo types that are Arrays, each of the one before it. */
-const GEO_ARRAYS: Record<string, string> = {
+export const GEO_ARRAYS: Record<string, string> = {
   Ring: "Point",
   LineString: "Point",
   MultiLineString: "LineString",
