@@ -3,25 +3,21 @@ import { quote } from "./type-parser.js";
 
 const MS_PER_DAY = 86_400_000;
 const EPOCH = new Date(0);
+/** The last time a Date holds. */
+const MAX_MS = 8.64e15;
 
-const day = (y: number, m: number, d: number): number => Date.UTC(y, m, d) / MS_PER_DAY;
-const DATE_MAX = day(2149, 5, 6);
-const DATE32_MIN = day(1900, 0, 1);
-const DATE32_MAX = day(2299, 11, 31);
+const DATE_MAX = Date.UTC(2149, 5, 6) / MS_PER_DAY;
 
-function msOf(value: Date): number {
-  const ms = value.getTime();
-  if (Number.isNaN(ms)) throw new RangeError("invalid Date");
+function msOf(value: Date, type: string): number {
+  if (typeof value?.getTime !== "function") {
+    throw new RangeError(`${String(value)} is not a valid ${type}`);
+  }
+  const ms: unknown = value.getTime();
+  if (typeof ms !== "number" || !(Math.abs(ms) <= MAX_MS)) throw new RangeError("invalid Date");
   return ms;
 }
 
-function dayOf(value: Date, min: number, max: number, type: string): number {
-  const days = Math.floor(msOf(value) / MS_PER_DAY);
-  if (days < min || days > max) {
-    throw new RangeError(`${value.toISOString()} out of range for ${type}`);
-  }
-  return days;
-}
+const dayOf = (value: Date, type: string): number => Math.floor(msOf(value, type) / MS_PER_DAY);
 
 /** UInt16 days since the epoch. */
 export class DateColumn extends FixedColumn<Uint16Array, Date> {
@@ -34,11 +30,18 @@ export class DateColumn extends FixedColumn<Uint16Array, Date> {
   }
 
   protected override put(i: number, value: Date): void {
-    this.data[i] = dayOf(value, 0, DATE_MAX, this.type);
+    const days = dayOf(value, this.type);
+    if (days < 0 || days > DATE_MAX) {
+      throw new RangeError(`${value.toISOString()} out of range for ${this.type}`);
+    }
+    this.data[i] = days;
   }
 }
 
-/** Int32 days since the epoch. */
+/**
+ * Int32 days since the epoch. The server stores every day a `Date` holds, but outside 1900-01-01
+ * to 2299-12-31 some of its date functions and, before 26.7, its text give another date.
+ */
 export class Date32Column extends FixedColumn<Int32Array, Date> {
   constructor() {
     super(Int32Array, "Date32");
@@ -49,7 +52,7 @@ export class Date32Column extends FixedColumn<Int32Array, Date> {
   }
 
   protected override put(i: number, value: Date): void {
-    this.data[i] = dayOf(value, DATE32_MIN, DATE32_MAX, this.type);
+    this.data[i] = dayOf(value, this.type);
   }
 }
 
@@ -64,7 +67,7 @@ export class DateTimeColumn extends FixedColumn<Uint32Array, Date> {
   }
 
   protected override put(i: number, value: Date): void {
-    const s = Math.floor(msOf(value) / 1000);
+    const s = Math.floor(msOf(value, this.type) / 1000);
     if (s < 0 || s > 0xffffffff) {
       throw new RangeError(`${value.toISOString()} out of range for ${this.type}`);
     }
@@ -110,7 +113,7 @@ export class DateTime64Column extends FixedColumn<BigInt64Array, Date> {
   }
 
   protected override put(i: number, value: Date): void {
-    const ms = BigInt(msOf(value));
+    const ms = BigInt(msOf(value, this.type));
     const ticks = this.down ? floorDiv(ms, this.scale) : ms * this.scale;
     if (ticks < I64_MIN || ticks > I64_MAX) {
       throw new RangeError(`${value.toISOString()} out of range for ${this.type}`);

@@ -1,3 +1,4 @@
+import { runInNewContext, runInThisContext } from "node:vm";
 import { describe, expect, test, vi } from "vitest";
 import {
   FixedStringColumn,
@@ -126,6 +127,21 @@ describe("FixedStringColumn", () => {
     const col = new FixedStringColumn(2);
     expect(() => col.append(Uint8Array.of(1))).toThrow(RangeError);
     expect(() => col.append(Uint8Array.of(1, 2, 3))).toThrow(RangeError);
+  });
+
+  test("append takes a Uint8Array of another realm, and no other typed array", () => {
+    const col = new FixedStringColumn(2);
+    col.append(runInNewContext("Uint8Array.of(3, 4)"));
+    col.append(Buffer.from([5, 6]));
+    expect([col.at(0), col.at(1)]).toEqual([Uint8Array.of(3, 4), Uint8Array.of(5, 6)]);
+    for (const other of ["Uint8ClampedArray", "Int8Array", "Uint16Array", "Array"]) {
+      for (const v of [runInNewContext(`${other}.of(3, 4)`), runInThisContext(`${other}.of(3, 4)`)])
+        expect(() => col.append(v), other).toThrow(RangeError);
+    }
+    expect(() => col.append({ length: 2, [Symbol.toStringTag]: "Uint8Array" } as never)).toThrow(
+      RangeError,
+    );
+    expect(col.length).toBe(2);
   });
 
   test("constructor rejects non-positive or non-integer N", () => {

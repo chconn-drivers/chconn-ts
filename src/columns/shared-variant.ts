@@ -1,7 +1,7 @@
 import { DecodeError, NeedMoreData, UnsupportedTypeError } from "../errors.js";
 import { ByteReader, ByteWriter } from "../internal/bytes.js";
 import type { Column } from "./column.js";
-import { createColumn } from "./factory.js";
+import { createColumn, createSentColumn } from "./factory.js";
 import { StringColumn } from "./string.js";
 import { formatType, MAX_TYPE_DEPTH, type TypeArg, type TypeNode } from "./type-parser.js";
 import { byName, type VariantValue } from "./variant.js";
@@ -34,9 +34,9 @@ const SIMPLE = new Map<number, string>([
   [0x31, "BFloat16"],
   [0x32, "Time"],
 ]);
-const SIMPLE_TAGS = new Map([...SIMPLE].map(([tag, name]) => [name, tag]));
-const DECIMAL_BITS = [0x19, 0x1a, 0x1b, 0x1c];
-const INTERVAL_KINDS = [
+export const SIMPLE_TAGS = new Map([...SIMPLE].map(([tag, name]) => [name, tag]));
+export const DECIMAL_BITS = [0x19, 0x1a, 0x1b, 0x1c];
+export const INTERVAL_KINDS = [
   "Nanosecond",
   "Microsecond",
   "Millisecond",
@@ -54,10 +54,11 @@ const UNSUPPORTED = new Map<number, string>([
   [0x21, "Set"],
   [0x24, "Function"],
   [0x25, "AggregateFunction"],
-  [0x2e, "SimpleAggregateFunction"],
 ]);
+/** The tag of a UInt64 parameter of a function. */
+export const UINT64_FIELD = 0x01;
 /** The geo types that are Arrays, each of the one before it. */
-const GEO_ARRAYS: Record<string, string> = {
+export const GEO_ARRAYS: Record<string, string> = {
   Ring: "Point",
   LineString: "Point",
   MultiLineString: "LineString",
@@ -90,6 +91,18 @@ function readJsonType(r: ByteReader, depth: number): TypeNode {
     for (const value of [...values].sort(byName)) args.push({ kind: "skip", regexp, value });
   }
   return node("JSON", args);
+}
+
+/** SimpleAggregateFunction: the function's name and parameters, then the types of its arguments. */
+function readSimpleAggregateType(r: ByteReader, depth: number): TypeNode {
+  const fn = node(r.string());
+  for (let n = r.uvarint(); n > 0; n--) {
+    // The functions it can have take only counts.
+    if (r.u8() !== UINT64_FIELD) throw new UnsupportedTypeError("SimpleAggregateFunction");
+    fn.args.push({ kind: "number", value: r.uvarint() });
+  }
+  if (r.uvarint() !== 1) throw new UnsupportedTypeError("SimpleAggregateFunction");
+  return node("SimpleAggregateFunction", [typeArg(fn), typeArg(readType(r, depth + 1))]);
 }
 
 /** Reads one binary-encoded data type. */
@@ -171,6 +184,8 @@ function readType(r: ByteReader, depth: number): TypeNode {
       const maxTypes = r.u8();
       return node("Dynamic", maxTypes === 32 ? [] : [setting("max_types", maxTypes)]);
     }
+    case 0x2e:
+      return readSimpleAggregateType(r, depth);
     case 0x30:
       return readJsonType(r, depth);
   }
@@ -200,7 +215,12 @@ export function objectFromPaths(leaves: [path: string, value: unknown][]): Recor
   const out: Record<string, unknown> = {};
   /** Objects made here of paths, unlike an object that is the value of a path. */
   const made = new Set<unknown>();
+  let before: string | undefined;
   for (const [path, value] of leaves) {
+    if (path === before) {
+      throw new DecodeError(`JSON paths that are not valid UTF-8 read as the same path ${path}`);
+    }
+    before = path;
     const parts = path.split(".");
     let cur = out;
     let i = 0;
@@ -267,18 +287,22 @@ function perType<T>(f: (t: TypeNode) => T): (t: TypeNode) => T {
 
 /** Whether a binary value of type `t` has no bytes. */
 const noBytes: (t: TypeNode) => boolean = perType(
-  (t) => t.name === "Nothing" || (t.name === "Tuple" && t.args.every((a) => noBytes(argNode(a)))),
+  (t) =>
+    t.name === "Nothing" ||
+    (t.name === "SimpleAggregateFunction" && noBytes(argNode(t.args[1]))) ||
+    (t.name === "Tuple" && t.args.every((a) => noBytes(argNode(a)))),
 );
 
 /** The slots one value of `t` fills: one, or one per field of a Tuple, however deep. */
-const slots: (t: TypeNode) => number = perType((t) =>
-  t.name === "Tuple"
+const slots: (t: TypeNode) => number = perType((t) => {
+  if (t.name === "SimpleAggregateFunction") return slots(argNode(t.args[1]));
+  return t.name === "Tuple"
     ? Math.max(
         1,
         t.args.reduce((n, a) => n + slots(argNode(a)), 0),
       )
-    : 1,
-);
+    : 1;
+});
 
 /**
  * Reads an Array or Map element count. Each element of `types` takes at least a byte, so a count
@@ -308,6 +332,8 @@ function readValue(t: TypeNode, r: ByteReader, b: Budget, depth: number): unknow
       return r.u8() !== 0 ? null : readValue(argNode(args[0]), r, b, depth + 1);
     case "LowCardinality":
       return readValue(argNode(args[0]), r, b, depth + 1);
+    case "SimpleAggregateFunction":
+      return readValue(argNode(args[1]), r, b, depth + 1);
     case "Array":
       return readArray(argNode(args[0]), r, b, depth + 1);
     case "Nested":
@@ -595,6 +621,8 @@ function gatherOf(t: TypeNode, depth: number, b: Budget): Gather {
         },
       };
     }
+    case "SimpleAggregateFunction":
+      return of(args[1]);
     case "LowCardinality":
       return lowCardinality(argNode(args[0]), b);
     case "Variant":
@@ -767,7 +795,7 @@ function json(t: TypeNode, depth: number, b: Budget): Gather {
         seen.add(path);
         let g = typed.get(path) ?? dynamicPaths.get(path);
         if (g === undefined) {
-          g = dynamic(depth + 1);
+          g = dynamic(depth);
           spend(b, rows);
           for (let i = 0; i < rows; i++) g.addDefault();
           dynamicPaths.set(path, g);
@@ -804,6 +832,33 @@ export function decodeSharedValue(b: Uint8Array): VariantValue | null {
   return truncated(() => readShared(new ByteReader(b), budgetOf(b), 1));
 }
 
+/** Whether values of type `t` hold types of their own. */
+const holdsTypes = (t: TypeNode): boolean =>
+  t.name === "Dynamic" ||
+  t.name === "JSON" ||
+  t.args.some((a) => (a.kind === "type" || a.kind === "named") && holdsTypes(a.node));
+
+/** @internal Whether `b`, which decodeSharedValue reads, is nested too deep to be read at `depth`. */
+export function isTooDeepAt(b: Uint8Array, depth: number): boolean {
+  // A level takes a byte at least.
+  if (depth === 1 || depth + b.length <= MAX_TYPE_DEPTH) return false;
+  const reads = (at: number): boolean => {
+    try {
+      readShared(new ByteReader(b), budgetOf(b), at);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    // Only types are refused for their depth: most values need not be read.
+    if (!holdsTypes(readType(new ByteReader(b), depth))) return false;
+  } catch {
+    // Too deep, or not to be read at any depth.
+  }
+  return !reads(depth) && reads(1);
+}
+
 /**
  * @internal A shared value (see decodeSharedValue) as a one-row column of its type, or null for
  * NULL: its binary value laid out as Native and decoded, so the column holds exactly its bytes.
@@ -821,7 +876,7 @@ export function sharedValueColumn(b: Uint8Array): Column<unknown> | null {
     const w = new ByteWriter();
     g.prefix(w);
     g.data(w);
-    const col = createColumn(formatType(t));
+    const col = createSentColumn(formatType(t));
     const native = new ByteReader(w.finish().slice());
     col.readPrefix(native);
     col.decode(native, 1);

@@ -132,7 +132,7 @@ describe("EnumColumn", () => {
     expect(Array.from(bytes)).toEqual([0xfe, 0x01]);
     expect(decoded.at(0)).toBe("b");
     expect((decoded as EnumColumn).values).toBeInstanceOf(Int8Array);
-    expect(decoded.type).toBe("Enum8('a' = 1, 'b' = -2)");
+    expect(decoded.type).toBe("Enum8('b' = -2, 'a' = 1)");
   });
 
   it("accepts a numeric value present in the entries", () => {
@@ -156,7 +156,7 @@ describe("EnumColumn", () => {
     c.append("x");
     expect(c.values).toBeInstanceOf(Int16Array);
     expect(c.values[0]).toBe(-1000);
-    expect(c.type).toBe("Enum16('it\\'s' = 1000, 'x' = -1000)");
+    expect(c.type).toBe("Enum16('x' = -1000, 'it\\'s' = 1000)");
   });
 
   it("validates entries", () => {

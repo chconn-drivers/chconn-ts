@@ -7,7 +7,10 @@ import { DynamicColumn } from "../../src/columns/dynamic.js";
 import { createColumn } from "../../src/columns/factory.js";
 import { inferJsonValue } from "../../src/columns/json.js";
 import { encodeSharedValue, SharedVariantColumn } from "../../src/columns/shared-variant.js";
+import { sharedValueWriter } from "../../src/columns/shared-write.js";
+import { quote } from "../../src/columns/type-parser.js";
 import { ConnectionError, DecodeError } from "../../src/errors.js";
+import { ByteReader, ByteWriter } from "../../src/internal/bytes.js";
 import { TRANSPORTS, urlOf } from "./transports.js";
 
 // Variant, Dynamic and JSON need no setting on 25.8, 26.3 or 26.8. At this client's protocol
@@ -37,7 +40,7 @@ function col(type: string, values: unknown[]): Column<unknown> {
 function pastLimitRow(i: number): Record<string, unknown> {
   return {
     id: i,
-    [`k${i % 7}`]: -i,
+    [`k${i % 7}`]: 0 - i, // no -0, which is a Float64
     ...(i % 2 === 0 && { s: ["x", 'y"q\\', "é"][i % 3] }),
     ...(i % 3 === 0 && { o: { f: i + 0.5, b: i % 2 === 1 } }),
     ...(i % 5 === 0 && { arr: [i, -1] }),
@@ -71,6 +74,55 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
       [{ type: "Array(UInt8)", value: [1, 2] }],
       [{ type: "String", value: "hello" }],
     ]);
+  });
+
+  it("round-trips geo and time members of a Variant and a Dynamic", async () => {
+    const conn = await open();
+    const ring = [
+      [1.5, -2],
+      [3, 4],
+    ];
+    const at = new Date("2024-02-03T04:05:06.789Z");
+    const members: [type: string, value: unknown][] = [
+      ["Point", [1.5, -2]],
+      ["Ring", ring],
+      ["LineString", ring.slice(1)],
+      ["MultiLineString", [ring, []]],
+      ["Polygon", [ring, [[0, 1]]]],
+      ["MultiPolygon", [[ring], [[[5, 6]]]]],
+      ["Array(Point)", ring],
+      ["Tuple(Float64, Float64)", [7, 8]],
+      ["Date", new Date("2024-02-03T00:00:00Z")],
+      ["DateTime('UTC')", new Date("2024-02-03T04:05:06Z")],
+      ["DateTime64(3, 'UTC')", at],
+      ["Bool", true],
+      ["Int64", 1n],
+    ];
+    // Each type twice, the second time in another order.
+    const values = [...members, ...[...members].reverse()].map(([type, value]) => ({
+      type,
+      value,
+    }));
+    const t = `chconn_ts_geo_members_${transport}`;
+    for (const type of [`Variant(${members.map(([m]) => m).join(", ")})`, "Dynamic"]) {
+      await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+      await conn.exec(`CREATE TABLE ${t} (id UInt8, v ${type}) ENGINE = Memory`, {
+        settings: { allow_suspicious_variant_types: 1 },
+      });
+      await conn.insert(`INSERT INTO ${t}`, {
+        id: col("UInt8", [...values.keys()]),
+        v: col(type, values),
+      });
+      const name = type === "Dynamic" ? "dynamicType(v)" : "toString(variantType(v))";
+      expect(await rows(conn, `SELECT v, ${name} FROM ${t} ORDER BY id`)).toEqual(
+        values.map((v) => [v, v.type]),
+      );
+      // The server's own reading of a member, not only this client's.
+      expect(
+        await rows(conn, `SELECT toString(v) FROM ${t} WHERE id IN (1, 4) ORDER BY id`),
+      ).toEqual([["[(1.5,-2),(3,4)]"], ["[[(1.5,-2),(3,4)],[(0,1)]]"]]);
+    }
+    await conn.exec(`DROP TABLE ${t}`);
   });
 
   it("selects Dynamic, with values in the shared variant", async () => {
@@ -345,6 +397,7 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
       ["CAST(-5 AS Int64)", -5],
       ["toUInt64('18446744073709551615')", (1n << 64n) - 1n],
       ["toFloat64(-2.25)", -2.25],
+      ["toFloat64('-0')", -0],
       ["toDateTime64('2024-05-06 07:08:09.123', 3)", new Date("2024-05-06T07:08:09.123Z")],
       ["CAST([1, -2] AS Array(Int64))", [1, -2]],
       ["CAST([] AS Array(String))", []],
@@ -357,6 +410,197 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
       expect(shared?.length, expr).toBe(1);
       expect(shared?.inner.bytesAt(0), expr).toEqual(encodeSharedValue(inferJsonValue(value)));
     }
+  });
+
+  it("writes back a path that is not valid UTF-8 with its own bytes", async () => {
+    const conn = await open();
+    const t = `chconn_ts_json_bytes_${transport}`;
+    const type = "JSON(max_dynamic_paths=1)";
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    await conn.exec(`CREATE TABLE ${t} (j ${type}) ENGINE = Memory`);
+    // The server refuses such a path in JSON text, not in Native: patch the bytes of valid ones.
+    const w = new ByteWriter();
+    const source = col(type, [{ aX: 1, bX: 2 }]);
+    source.writePrefix(w);
+    source.encode(w);
+    const bytes = w.finish().map((b) => (b === 0x58 ? 0xff : b));
+    const j = createColumn(type);
+    const r = new ByteReader(bytes);
+    j.readPrefix(r);
+    j.decode(r, 1);
+    await conn.insert(`INSERT INTO ${t} VALUES`, { j });
+    const read = createColumn(type);
+    for await (const b of await conn.query(`SELECT j FROM ${t}`, { into: [read] })) {
+      expect(b.rows).toBe(1);
+    }
+    await conn.insert(`INSERT INTO ${t} VALUES`, { j: read });
+    const paths = "SELECT arrayMap(p -> hex(p), arraySort(JSONAllPaths(j)))";
+    const want = [["61FF", "62FF"]];
+    expect(await rows(conn, `${paths} FROM ${t}`)).toEqual([want, want]);
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
+  it("moves values of every type to shared data as the server encodes them", async () => {
+    const conn = await open();
+    const point = "(1.5, 2)::Point";
+    const settings = { enable_time_time64_type: 1, allow_suspicious_low_cardinality_types: 1 };
+    for (const expr of [
+      "[1, NULL]::Array(Nullable(Int32))",
+      "['a', NULL, 'a', 'b']::Array(LowCardinality(Nullable(String)))",
+      "['b', 'b']::Array(LowCardinality(String))",
+      "map('k', [1, 2], 'l', [])::Map(String, Array(UInt8))",
+      "(1, 'x')::Tuple(a Int8, `b c` String)",
+      "(1, tuple())::Tuple(UInt64, Tuple())",
+      "[(1, 'x')]::Nested(a Int8, b String)",
+      point,
+      `[${point}]::Ring`,
+      `[${point}]::LineString`,
+      `[[${point}]]::Polygon`,
+      `[[[${point}]]]::MultiPolygon`,
+      `[${point}]::Array(Point)`,
+      "['v'::Variant(Int8, String), NULL]::Array(Variant(Int8, String))",
+      "[1::Int8::Dynamic(max_types=3), NULL]::Array(Dynamic(max_types=3))",
+      "'a'::Enum8('a' = -1, 'b' = 2)",
+      "'a'::Enum16('a' = 300)",
+      "toDecimal32(-1.25, 2)",
+      "toDecimal64(-1.25, 2)",
+      "toDecimal128(-1.25, 2)",
+      "toDecimal256(-1.25, 2)",
+      "toDateTime('2024-05-06 07:08:09')",
+      "toDateTime('2024-05-06 07:08:09', 'Asia/Tokyo')",
+      "toDateTime64('2024-05-06 07:08:09.123456789', 9)",
+      "toDateTime64('2024-05-06 07:08:09.123456789', 9, 'Asia/Tokyo')",
+      "toDate('2024-05-06')",
+      "toDate32('1950-05-06')",
+      "'12:13:14'::Time",
+      "'12:13:14.123'::Time64(3)",
+      "toFixedString('\\xff\\0a', 3)",
+      "unhex('ff00')",
+      "INTERVAL 3 DAY",
+      "toInt256(-5)",
+      "toUInt128(5)",
+      "toFloat32(1.5)",
+      "toBFloat16(1.5)",
+      "toUUID('00112233-4455-6677-8899-aabbccddeeff')",
+      "toIPv4('1.2.3.4')",
+      "toIPv6('::1')",
+      `'{"a":1,"b":{"c":"x"},"d":[1]}'::JSON(max_dynamic_paths=1, a UInt8, SKIP s, SKIP REGEXP '^r')`,
+      `['{"b":1}', '{}']::Array(JSON(max_dynamic_types=3))`,
+    ]) {
+      const own = new DynamicColumn();
+      const shared = new DynamicColumn("Dynamic(max_types=0)");
+      const sql = `SELECT (${expr})::Dynamic, (${expr})::Dynamic(max_types=0)`;
+      for await (const b of await conn.query(sql, { settings, into: [own, shared] })) {
+        expect(b.rows).toBe(1);
+      }
+      const bytes = shared.variant.variants.find((c) => c instanceof SharedVariantColumn)?.inner;
+      const w = new ByteWriter();
+      sharedValueWriter(own)(w, 0);
+      expect(Buffer.from(w.finish()).toString("hex"), expr).toBe(
+        Buffer.from(bytes?.bytesAt(0) ?? []).toString("hex"),
+      );
+    }
+  });
+
+  it("writes Variant and Dynamic members with an Enum's values in any order", async () => {
+    const conn = await open();
+    const [a, b] = ["Enum8('a' = 1, 'b' = -2)", "Enum8('b' = 1, 'a' = -2)"];
+    const [sortedA, sortedB] = ["Enum8('b' = -2, 'a' = 1)", "Enum8('a' = -2, 'b' = 1)"];
+    const variant = `Variant(${a}, ${b})`;
+    const values = [
+      { type: a, value: "a" },
+      { type: b, value: "a" },
+      { type: b, value: "b" },
+    ];
+    // A path of such a Variant, past the limit of the JSON type it is written in.
+    const path = col("Dynamic", [{ type: `Array(${variant})`, value: values }]);
+    const w = new ByteWriter();
+    w.u64(0n);
+    w.uvarint(1);
+    w.uvarint(1);
+    w.string("p");
+    path.writePrefix(w);
+    path.encode(w);
+    w.u64(0n);
+    const one = createColumn("JSON(max_dynamic_paths=0)");
+    const r = new ByteReader(w.finish().slice());
+    one.readPrefix(r);
+    one.decode(r, 1);
+    const t = `chconn_ts_enum_order_${transport}`;
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    await conn.exec(
+      `CREATE TABLE ${t} (v Array(${variant}), d Array(Dynamic), j JSON(max_dynamic_paths=0))
+      ENGINE = Memory`,
+      { settings: { allow_suspicious_variant_types: 1 } },
+    );
+    await conn.insert(`INSERT INTO ${t} VALUES`, {
+      v: col(`Array(${variant})`, [values]),
+      d: col("Array(Dynamic)", [values]),
+      j: one,
+    });
+    const text = [
+      ["a", sortedA],
+      ["a", sortedB],
+      ["b", sortedB],
+    ];
+    expect(
+      await rows(
+        conn,
+        `SELECT arrayMap(x -> (toString(x), variantType(x)), v),
+          arrayMap(x -> (toString(x), dynamicType(x)), d), toJSONString(j) FROM ${t}`,
+      ),
+    ).toEqual([[text, text, '{"p":["a","a","b"]}']]);
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
+  it("reads and writes a SimpleAggregateFunction as a shared value", async () => {
+    const conn = await open();
+    const uniq = "SimpleAggregateFunction(groupUniqArrayArray(300), Array(UInt8))";
+    const sum = "SimpleAggregateFunction(sum, UInt64)";
+    const read = await rows(
+      conn,
+      `SELECT CAST(CAST(3 AS ${sum}) AS Dynamic(max_types=0)), CAST(CAST([5] AS ${uniq}) AS Dynamic(max_types=0))`,
+    );
+    expect(read).toEqual([
+      [
+        { type: sum, value: 3n },
+        { type: uniq, value: [5] },
+      ],
+    ]);
+    // Paths read as the server would send them, past the limit of the type they are written in.
+    const w = new ByteWriter();
+    w.u64(0n);
+    w.uvarint(2);
+    w.uvarint(2);
+    w.string("a");
+    w.string("b");
+    const paths = [col("Dynamic", [read[0]?.[0]]), col("Dynamic", [read[0]?.[1]])];
+    for (const c of paths) c.writePrefix(w);
+    for (const c of paths) c.encode(w);
+    w.u64(0n);
+    const j = createColumn("JSON(max_dynamic_paths=0)");
+    const r = new ByteReader(w.finish().slice());
+    j.readPrefix(r);
+    j.decode(r, 1);
+    const t = `chconn_ts_json_simple_aggregate_${transport}`;
+    await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+    await conn.exec(
+      `CREATE TABLE ${t} (j JSON(max_dynamic_paths=0)) ENGINE = MergeTree ORDER BY ()`,
+    );
+    await conn.insert(`INSERT INTO ${t} VALUES`, { j });
+    expect(
+      await rows(conn, `SELECT j, JSONAllPathsWithTypes(j), JSONSharedDataPaths(j) FROM ${t}`),
+    ).toEqual([
+      [
+        { a: 3n, b: [5] },
+        new Map([
+          ["a", sum],
+          ["b", uniq],
+        ]),
+        ["a", "b"],
+      ],
+    ]);
+    await conn.exec(`DROP TABLE ${t}`);
   });
 
   for (const engine of ["Memory", "MergeTree ORDER BY id"]) {
@@ -471,6 +715,51 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
       await expectSaneMemory(conn);
     });
 
+    it(`inserts blocks read with more JSON paths than the type's limit into ${engine}`, async () => {
+      const conn = await open();
+      const type = "JSON(max_dynamic_paths=2)";
+      const t = `chconn_ts_json_over_${transport}`;
+      await conn.exec(`DROP TABLE IF EXISTS ${t}`);
+      await conn.exec(
+        `CREATE TABLE ${t} (id UInt32, j ${type}, a Array(${type})) ENGINE = ${engine}`,
+      );
+      const over = (typeName: string, source: Column<unknown>): Column<unknown> => {
+        const w = new ByteWriter();
+        source.writePrefix(w);
+        source.encode(w);
+        const c = createColumn(typeName);
+        const r = new ByteReader(w.finish().slice());
+        c.readPrefix(r);
+        c.decode(r, source.length);
+        return c;
+      };
+      const ids = [...Array(60).keys()];
+      const ins = await conn.insertStream(`INSERT INTO ${t} VALUES`);
+      for (const block of [ids.slice(0, 30), ids.slice(30)]) {
+        const j = over(type, col("JSON", block.map(pastLimitRow)));
+        const lists = block.map((i) => [pastLimitRow(i), pastLimitRow(i + 1000)]);
+        const a = over(`Array(${type})`, col("Array(JSON)", lists));
+        // The prefix moves the paths: check it before a server sees the block.
+        const w = new ByteWriter();
+        j.writePrefix(w);
+        expect([...w.finish().subarray(8, 10)]).toEqual([2, 2]);
+        await ins.write({ id: col("UInt32", block), j, a });
+      }
+      await ins.end();
+      if (engine !== "Memory") await conn.exec(`OPTIMIZE TABLE ${t} FINAL`);
+      const text = (i: number) => col("JSON", [pastLimitRow(i)]).at(0);
+      expect(await rows(conn, `SELECT j, a FROM ${t} ORDER BY id`)).toEqual(
+        ids.map((i) => [text(i), [text(i), text(i + 1000)]]),
+      );
+      // The server finds the moved paths.
+      expect(await rows(conn, `SELECT id FROM ${t} WHERE j.id::Int64 != id`)).toEqual([]);
+      expect(await rows(conn, `SELECT j.arr::Array(Int64) FROM ${t} WHERE id = 35`)).toEqual([
+        [[35n, -1n]],
+      ]);
+      await conn.exec(`DROP TABLE ${t}`);
+      await expectSaneMemory(conn);
+    });
+
     it(`inserts a read JSON block with shared data and rows appended to it into ${engine}`, async () => {
       const conn = await open();
       const type = "JSON(max_dynamic_paths=1)";
@@ -496,6 +785,44 @@ describe.each(TRANSPORTS)("Variant, Dynamic and JSON over %s (integration)", (tr
       await expectSaneMemory(conn);
     });
   }
+
+  it("skips the paths of a SKIP REGEXP that the server skips", async () => {
+    const conn = await open();
+    const keys = [
+      "a",
+      "ab",
+      "aB",
+      "é",
+      "aé b",
+      "K",
+      "\u212a",
+      "ſ",
+      "x\ny",
+      "x\ry",
+      "x\vy",
+      "1_",
+      "{,2}",
+    ];
+    keys.push("\u00a0", "a\u2028b", "\u{1f600}", "]-", "\\d", "foo");
+    const row = { ...Object.fromEntries(keys.map((k) => [k, 1])), o: { a: { b: 1 }, c: 2 } };
+    const partial = await rows(
+      conn,
+      `SELECT 1 FROM system.settings
+        WHERE name = 'type_json_use_partial_match_to_skip_paths_by_regexp' AND value = '1'`,
+    );
+    for (const pattern of [
+      ..."a|^a$|^$|x.y|(?s)x.y|(?m)^y|\\Aa\\z|(?i)[k-s]|(?i)k|(?i:A)b".split("|"),
+      ...["[[:alpha:]]", "[^[:ascii:]]", "[[:^alnum:]]", "\\s", "\\S\\W", "\\bb", "\\d", "\\\\d"],
+      ...["\\Q{,\\E", "{,2}", "a{1,2}b?$", "[]-]{2}", "\\x{e9}", "o\\.a$", "^o\\.", "(?P<n>c|b)$"],
+      ...["(?i)a(?-i)b", "x|(?i)F", "[^\\w\\s]", "\\xff|\\101", "[^a]$", "1\\_"],
+    ]) {
+      // An older server matches the whole path.
+      const re = partial.length > 0 ? pattern : `^(?:${pattern})$`;
+      const type = `JSON(SKIP REGEXP ${quote(re)})`;
+      const got = await rows(conn, `SELECT CAST(${quote(JSON.stringify(row))} AS ${type})`);
+      expect([[col(type, [row]).at(0)]], pattern).toEqual(got);
+    }
+  });
 
   it("throws DecodeError for the flattened and string serializations", async () => {
     // A decode error leaves the connection unusable: a fresh one for each query.

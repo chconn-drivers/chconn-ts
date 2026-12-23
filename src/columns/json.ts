@@ -1,19 +1,26 @@
 import { DecodeError } from "../errors.js";
-import type { ByteReader, ByteWriter } from "../internal/bytes.js";
+import { type ByteReader, ByteWriter } from "../internal/bytes.js";
 import type { Column } from "./column.js";
 import { DynamicColumn } from "./dynamic.js";
 import { MapColumn } from "./map.js";
 import { NullableColumn } from "./nullable.js";
+import { re2 } from "./re2.js";
 import { decodeSharedValue, encodeSharedValue, objectFromPaths } from "./shared-variant.js";
+import { sharedValueWriter, TooDeepError } from "./shared-write.js";
 import { StringColumn } from "./string.js";
-import { quote, quoteIdent, quoteJsonPath } from "./type-parser.js";
+import {
+  checkText,
+  isTooDeep,
+  MAX_TYPE_DEPTH,
+  quote,
+  quoteIdent,
+  quoteJsonPath,
+} from "./type-parser.js";
 import { byName, VariantColumn, type VariantValue } from "./variant.js";
 
 /** Path names keep a leading byte order mark: `\uFEFFa` and `a` are two paths. */
 const pathDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
-
-/** UTF-8 has none: two such paths would be written as the same one. */
-const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
+const pathEncoder = new TextEncoder();
 
 /** The server's defaults, which it leaves out of a JSON type's name. */
 const DEFAULT_MAX_DYNAMIC_PATHS = 1024;
@@ -28,6 +35,16 @@ const V1 = 0n;
 const STRING = 1n;
 const V2 = 2n;
 const FLATTENED = 3n;
+
+/** @internal Byte order, as the server sorts JSON paths. */
+export function byBytes(a: Uint8Array, b: Uint8Array): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const d = (a[i] as number) - (b[i] as number);
+    if (d !== 0) return d;
+  }
+  return a.length - b.length;
+}
 
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
@@ -87,7 +104,8 @@ function inferType(v: unknown): string {
     case "boolean":
       return "Bool";
     case "number":
-      if (!Number.isInteger(v)) return "Float64";
+      // No integer type has a -0.
+      if (!Number.isInteger(v) || Object.is(v, -0)) return "Float64";
       return intType(BigInt(v)) ?? "Float64";
     case "bigint": {
       const t = intType(v);
@@ -132,7 +150,7 @@ function convert(v: unknown, type: string): unknown {
 /**
  * The type and value a JSON leaf is written as in a dynamic path, inferred as the server infers
  * JSON input: string → String, boolean → Bool, integer → Int64 (UInt64 from 2^63 to 2^64 - 1,
- * Float64 beyond for a number, RangeError beyond for a bigint), other number → Float64,
+ * Float64 beyond for a number, RangeError beyond for a bigint), other number and -0 → Float64,
  * Date → DateTime64(3), array → Array(T) of its elements' common type (integers with other
  * numbers are Float64, non-negative integers with UInt64 ones UInt64; an empty array is
  * Array(String)). Any other mix, null inside an array, objects inside an array and anything else
@@ -156,8 +174,8 @@ export function inferJsonValue(v: unknown): VariantValue {
  * paths: a typed path takes the value as its column does, any other leaf goes to a dynamic path
  * typed by `inferJsonValue`, or, for a path new to a block that has max_dynamic_paths of them or
  * any shared data, to shared data, and null or undefined leaves the path absent (a typed path then
- * gets NULL or its type's default). Paths matching a SKIP are dropped; a SKIP REGEXP is matched as a
- * JavaScript RegExp (anywhere in the path), compiled on the first append that needs it. A path
+ * gets NULL or its type's default). Paths matching a SKIP are dropped; a SKIP REGEXP matches
+ * anywhere in the path, as RE2 does (see `re2`), compiled on the first append that needs it. A path
  * given twice, or a leaf where a typed path continues (`{ a: 1 }` with typed `a.b`), is a
  * RangeError. Typed Variant and Dynamic paths read as bare values, like dynamic paths.
  */
@@ -171,7 +189,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
   /** `skipRegexp` compiled, on the first append that needs it. */
   private skipRe: RegExp[] | undefined;
   private dynamic = new Map<string, DynamicColumn>();
-  /** The bytes of the dynamic paths as the server sent them, which may not be valid UTF-8. */
+  /** The bytes of the dynamic paths that are not valid UTF-8, as the server sent them. */
   private pathBytes = new Map<string, Uint8Array>();
   private shared = new MapColumn(new StringColumn(), new StringColumn());
   private readonly maxDynamicPaths: number;
@@ -200,6 +218,8 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     for (const p of this.skip) parts.push(`SKIP ${quoteIdent(p)}`);
     for (const re of this.skipRegexp) parts.push(`SKIP REGEXP ${quote(re)}`);
     this.type = parts.length ? `JSON(${parts.join(", ")})` : "JSON";
+    if (isTooDeep(this.type))
+      throw new RangeError(`JSON has a typed path nested deeper than ${MAX_TYPE_DEPTH - 1} levels`);
   }
 
   get length(): number {
@@ -216,9 +236,9 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     return this.dynamic;
   }
 
-  /** @internal The bytes of a dynamic path as the server sent them, where it did. */
-  dynamicPathBytes(path: string): Uint8Array | undefined {
-    return this.pathBytes.get(path);
+  /** @internal The bytes of a dynamic path: as the server sent them, where it did. */
+  dynamicPathBytes(path: string): Uint8Array {
+    return this.pathBytes.get(path) ?? pathEncoder.encode(path);
   }
 
   /** @internal Shared data: Map(String, String) of each row's paths and binary values. */
@@ -254,9 +274,14 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     if (!isPlainObject(value)) throw new RangeError("JSON expects a plain object");
     const typedValues = new Map<number, unknown>();
     const dynamicValues = new Map<string, VariantValue>();
-    this.flatten(value, undefined, typedValues, dynamicValues);
+    // The server also asks whether the whole object, the path "", is skipped.
+    if (this.skipRegexp.length === 0 || !this.skipped(""))
+      this.flatten(value, undefined, typedValues, dynamicValues);
     // A block's paths start over: a reset column keeps the last block's for decoding only.
-    if (this.rows === 0) this.dynamic.clear();
+    if (this.rows === 0) {
+      this.dynamic.clear();
+      this.pathBytes.clear();
+    }
     const rows = this.rows;
     const added: string[] = [];
     let shared: [path: string, value: Uint8Array][] | undefined;
@@ -268,8 +293,7 @@ export class JsonColumn implements Column<Record<string, unknown>> {
       });
       for (const [path, v] of dynamicValues) {
         if (!this.dynamic.has(path)) {
-          if (UNPAIRED_SURROGATE.test(path))
-            throw new RangeError(`JSON path ${JSON.stringify(path)} has an unpaired surrogate`);
+          checkText(path, "JSON path");
           // The rows the column has may hold the path in their shared data.
           if (this.dynamic.size >= this.maxDynamicPaths || this.shared.keyColumn.length > 0) {
             shared ??= [];
@@ -280,6 +304,8 @@ export class JsonColumn implements Column<Record<string, unknown>> {
           for (let i = 0; i < rows; i++) d.appendDefault();
           this.dynamic.set(path, d);
           added.push(path);
+        } else if (this.pathBytes.has(path)) {
+          throw new RangeError(`JSON path ${path} is one of this block's that is not valid UTF-8`);
         }
         this.dynamic.get(path)?.append(v);
       }
@@ -333,10 +359,10 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     if (this.skip.some((s) => path === s || path.startsWith(`${s}.`))) return true;
     this.skipRe ??= this.skipRegexp.map((re) => {
       try {
-        return new RegExp(re);
+        return re2(re);
       } catch (e) {
         throw new RangeError(
-          `${this.type}: SKIP REGEXP ${quote(re)} is not a JavaScript regular expression`,
+          `${this.type}: SKIP REGEXP ${quote(re)} cannot be matched as the server does: ${(e as Error).message}`,
           { cause: e },
         );
       }
@@ -387,16 +413,17 @@ export class JsonColumn implements Column<Record<string, unknown>> {
         throw new DecodeError(`unsupported JSON serialization version ${version}`);
       }
       if (version === V1) r.uvarint(); // max dynamic paths
-      const paths: string[] = [];
+      const paths = new Set<string>();
       const pathBytes = new Map<string, Uint8Array>();
       for (let n = r.uvarint(); n > 0; n--) {
         const b = r.stringBytes();
         const p = pathDecoder.decode(b);
-        if (pathBytes.has(p)) {
+        if (paths.has(p)) {
           throw new DecodeError(`JSON paths that are not valid UTF-8 read as the same path ${p}`);
         }
-        paths.push(p);
-        pathBytes.set(p, b.slice());
+        paths.add(p);
+        if (p.includes("\uFFFD") && byBytes(pathEncoder.encode(p), b) !== 0)
+          pathBytes.set(p, b.slice());
       }
       for (const c of this.typed) c.readPrefix(r);
       const dynamic = new Map<string, DynamicColumn>();
@@ -416,11 +443,19 @@ export class JsonColumn implements Column<Record<string, unknown>> {
 
   /** @internal Writes the V1 prefix, as the server sends it to this client. */
   writePrefix(w: ByteWriter): void {
+    if (this.dynamic.size > this.maxDynamicPaths) this.limitPaths();
     const paths = this.dynamicPaths();
     w.u64(V1);
     w.uvarint(paths.length);
     w.uvarint(paths.length);
-    for (const p of paths) w.string(p);
+    for (const p of paths) {
+      const b = this.pathBytes.get(p);
+      if (b === undefined) w.string(p);
+      else {
+        w.uvarint(b.length);
+        w.bytes(b);
+      }
+    }
     for (const c of this.typed) c.writePrefix(w);
     for (const p of paths) this.dynamic.get(p)?.writePrefix(w);
     this.shared.writePrefix(w);
@@ -448,8 +483,69 @@ export class JsonColumn implements Column<Record<string, unknown>> {
     this.shared.encode(w);
   }
 
+  /**
+   * Moves the dynamic paths past max_dynamic_paths, which only a block that was read has, to shared
+   * data: a server before 26.8 can stop on an insert of blocks with more. The first ones stay.
+   */
+  private limitPaths(): void {
+    const named = <T>(path: string, f: () => T): T => {
+      try {
+        return f();
+      } catch (e) {
+        if (!(e instanceof TooDeepError)) throw e;
+        throw new RangeError(
+          `path ${JSON.stringify(path)} does not fit max_dynamic_paths, and in shared data its value would be nested deeper than ${MAX_TYPE_DEPTH} levels`,
+        );
+      }
+    };
+    const dynamic = new Map([...this.dynamic].slice(0, this.maxDynamicPaths));
+    const moved = [...this.dynamic]
+      .slice(this.maxDynamicPaths)
+      .map(([p, d]) => ({
+        path: this.dynamicPathBytes(p),
+        discriminators: d.variant.discriminators,
+        write: named(p, () => sharedValueWriter(d)),
+        name: p,
+      }))
+      .sort((a, b) => byBytes(a.path, b.path));
+    const keys = new StringColumn();
+    const values = new StringColumn();
+    const shared = new MapColumn(keys, values);
+    const oldKeys = this.shared.keyColumn as StringColumn;
+    const oldValues = this.shared.valueColumn as StringColumn;
+    const offsets = this.shared.offsets;
+    const w = new ByteWriter();
+    let j = 0;
+    for (let i = 0; i < this.rows; i++) {
+      const end = Number(offsets[i]);
+      // Both are sorted by path.
+      const copyUntil = (path?: Uint8Array): void => {
+        for (; j < end; j++) {
+          const key = oldKeys.bytesAt(j);
+          if (path !== undefined && byBytes(key, path) > 0) return;
+          keys.appendBytes(key);
+          values.appendBytes(oldValues.bytesAt(j));
+        }
+      };
+      for (const m of moved) {
+        if (m.discriminators[i] === 255) continue; // NULL: the row lacks the path
+        copyUntil(m.path);
+        w.reset();
+        named(m.name, () => m.write(w, i));
+        keys.appendBytes(m.path);
+        values.appendBytes(w.finish());
+      }
+      copyUntil();
+      shared.appendDefault(); // ends the row
+    }
+    this.dynamic = dynamic;
+    this.shared = shared;
+  }
+
   /** Dynamic paths in the order they are written: sorted, as the server writes them. */
   private dynamicPaths(): string[] {
-    return [...this.dynamic.keys()].sort(byName);
+    const paths = [...this.dynamic.keys()];
+    if (this.pathBytes.size === 0) return paths.sort(byName);
+    return paths.sort((a, b) => byBytes(this.dynamicPathBytes(a), this.dynamicPathBytes(b)));
   }
 }

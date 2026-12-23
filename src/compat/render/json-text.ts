@@ -12,7 +12,7 @@ import { DynamicColumn } from "../../columns/dynamic.js";
 import { EnumColumn } from "../../columns/enum.js";
 import { IntervalColumn } from "../../columns/interval.js";
 import { IPv6Column } from "../../columns/ip.js";
-import { JsonColumn } from "../../columns/json.js";
+import { byBytes, JsonColumn } from "../../columns/json.js";
 import { LowCardinalityColumn } from "../../columns/low-cardinality.js";
 import { MapColumn } from "../../columns/map.js";
 import { NothingColumn } from "../../columns/nothing.js";
@@ -421,9 +421,23 @@ function neighbours(d: bigint, e: number, p: number): [bigint, number][] {
 
 const pad2 = (n: number): string => (n < 10 ? `0${n}` : String(n));
 
-/** `YYYY-MM-DD` of a UTC time in ms. */
-function ymd(ms: number): string {
-  const t = new Date(ms);
+const clamp = (x: number, min: number, max: number): number => Math.min(Math.max(x, min), max);
+
+/** Days of 0000-01-01 and 9999-12-31, the first and last date the server prints. */
+const DAY_MIN = -719_528;
+const DAY_MAX = 2_932_896;
+/** Unix time of 0000-01-01 00:00:00 and 9999-12-31 23:59:59. */
+const SEC_MIN = DAY_MIN * 86_400;
+const SEC_MAX = DAY_MAX * 86_400 + 86_399;
+/**
+ * 1800-01-01: every timezone has its local mean time before it. Intl gives years before 1 without
+ * their era, and Date.UTC reads the years 0 to 99 as 1900 to 1999.
+ */
+const LMT_SEC = -5_364_662_400;
+
+/** `YYYY-MM-DD` of a day since the epoch, clamped to the dates the server prints. */
+function ymd(day: number): string {
+  const t = new Date(clamp(day, DAY_MIN, DAY_MAX) * 86_400_000);
   const y = String(t.getUTCFullYear()).padStart(4, "0");
   return `${y}-${pad2(t.getUTCMonth() + 1)}-${pad2(t.getUTCDate())}`;
 }
@@ -467,6 +481,7 @@ class Zone {
   }
 
   private offset(sec: number): number {
+    if (sec < LMT_SEC) return this.offset(LMT_SEC);
     const day = Math.floor(sec / 86400);
     if (!this.days.has(day)) {
       const start = this.offsetAt(day * 86400);
@@ -482,11 +497,13 @@ class Zone {
 
   /** `YYYY-MM-DD hh:mm:ss` of Unix time `sec` (an integer). */
   format(sec: number): string {
-    const local = sec + this.offset(sec);
+    // A day past the bounds: enough for any offset, and a time Intl takes.
+    const near = clamp(sec, SEC_MIN - 86_400, SEC_MAX + 86_400);
+    const local = clamp(near + this.offset(near), SEC_MIN, SEC_MAX);
     const day = Math.floor(local / 86400);
     if (day !== this.day) {
       this.day = day;
-      this.dayText = `${ymd(day * 86_400_000)} `;
+      this.dayText = `${ymd(day)} `;
     }
     const s = local - day * 86400;
     return `${this.dayText}${pad2(Math.floor(s / 3600))}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}`;
@@ -825,17 +842,6 @@ function shared(c: SharedVariantColumn, d: JsonOutputDefaults, v: boolean): Rend
   };
 }
 
-/** Byte order, as the server sorts JSON paths. */
-function byBytes(a: Uint8Array, b: Uint8Array): number {
-  const n = Math.min(a.length, b.length);
-  for (let i = 0; i < n; i++) {
-    const x = a[i] as number;
-    const y = b[i] as number;
-    if (x !== y) return x - y;
-  }
-  return a.length - b.length;
-}
-
 const encoder = new TextEncoder();
 
 /** One JSON row as a tree: each key a leaf (renderer, row) or an object, in print order. */
@@ -850,7 +856,7 @@ type JsonTree = [key: string, node: JsonTree | [Renderer, number]][];
 function json(c: JsonColumn, d: JsonOutputDefaults, v: boolean): Renderer {
   const typed = c.typedColumns.map(([p, col]) => [encoder.encode(p), compile(col, d, v)] as const);
   const dynamic = [...c.dynamicColumns].map(
-    ([p, col]) => [c.dynamicPathBytes(p) ?? encoder.encode(p), compile(col, d, v), col] as const,
+    ([p, col]) => [c.dynamicPathBytes(p), compile(col, d, v), col] as const,
   );
   const sharedData = c.sharedData;
   const keys = sharedData.keyColumn as StringColumn;
@@ -1042,7 +1048,7 @@ export function compile(c: Column<unknown>, d: JsonOutputDefaults, v: boolean): 
   if (c instanceof DecimalColumn) return number((row) => decimalText(c, row), d.quoteDecimals);
   if (c instanceof DateColumn || c instanceof Date32Column) {
     const days = c.values;
-    return plain((row) => ymd((days[row] as number) * 86_400_000));
+    return plain((row) => ymd(days[row] as number));
   }
   if (c instanceof DateTimeColumn) {
     const z = zone(typeTimezone(c.type) ?? d.timezone);

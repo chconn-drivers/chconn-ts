@@ -210,12 +210,22 @@ class Parser {
   }
 }
 
+const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
+
+/** @internal RangeError when `s` has an unpaired surrogate: UTF-8 has none, it would be changed. */
+export function checkText(s: string, what: string): void {
+  if (UNPAIRED_SURROGATE.test(s))
+    throw new RangeError(`${what} ${JSON.stringify(s)} has an unpaired surrogate`);
+}
+
 export function parseType(type: string): TypeNode {
+  checkText(type, "type");
   return new Parser(type).parseAll();
 }
 
 /** Single-quotes `s` as ClickHouse writes it in type strings (see UNESCAPE). */
 export function quote(s: string): string {
+  checkText(s, "name");
   let out = "'";
   for (const c of s) out += ESCAPE[c] ?? c;
   return `${out}'`;
@@ -224,8 +234,11 @@ export function quote(s: string): string {
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** A Tuple element name: as is when it is an identifier, otherwise backtick-quoted. */
-export const quoteIdent = (s: string): string =>
-  IDENT.test(s) ? s : `\`${s.replace(/[\\`]/g, "\\$&")}\``;
+export const quoteIdent = (s: string): string => {
+  if (IDENT.test(s)) return s;
+  checkText(s, "name");
+  return `\`${s.replace(/[\\`]/g, "\\$&")}\``;
+};
 
 /** A JSON typed path: quoted as `quoteIdent` does, and also when it reads as the SKIP keyword. */
 export const quoteJsonPath = (s: string): string =>
@@ -253,4 +266,53 @@ function formatArg(arg: TypeArg, parent: string): string {
 export function formatType(node: TypeNode): string {
   if (node.args.length === 0) return node.name === "Tuple" ? "Tuple()" : node.name;
   return `${node.name}(${node.args.map((a) => formatArg(a, node.name)).join(", ")})`;
+}
+
+/** @internal `t` with the values of its Enums by number, as an EnumColumn names itself. */
+export function sortEnums(t: TypeNode): TypeNode {
+  const args = t.args.map((a) =>
+    a.kind === "type" || a.kind === "named" ? { ...a, node: sortEnums(a.node) } : a,
+  );
+  const value = (a: TypeArg): number => (a.kind === "enum" ? a.value : 0);
+  if (t.name.startsWith("Enum")) args.sort((a, b) => value(a) - value(b));
+  return { name: t.name, args };
+}
+
+/** @internal Whether the server lists the values of an Enum in the type string `type` otherwise. */
+export function hasUnsortedEnum(type: string): boolean {
+  if (!type.includes("Enum")) return false;
+  const t = parseType(type);
+  return formatType(sortEnums(t)) !== formatType(t);
+}
+
+/** The levels the geo types that are Arrays take, themselves included. */
+const GEO_LEVELS: Record<string, number> = {
+  Ring: 2,
+  LineString: 2,
+  MultiLineString: 3,
+  Polygon: 3,
+  MultiPolygon: 4,
+};
+
+function levels(t: TypeNode): number {
+  let below = 0;
+  for (const a of t.args) {
+    if (a.kind === "type" || a.kind === "named") below = Math.max(below, levels(a.node));
+  }
+  // Nested is an Array of a Tuple.
+  return Math.max(GEO_LEVELS[t.name] ?? 1, (t.name === "Nested" ? 2 : 1) + below);
+}
+
+/** @internal Whether `createColumn` refuses `type`, the type of a column, for its nesting. */
+export function isTooDeep(type: string): boolean {
+  // Each level but a geo type's own and the second of a Nested has a parenthesis: most types are not
+  // parsed again.
+  const nested = type.split("Nested(").length - 1;
+  if (type.split("(").length + nested + 3 <= MAX_TYPE_DEPTH) return false;
+  try {
+    return levels(parseType(type)) > MAX_TYPE_DEPTH;
+  } catch (e) {
+    if (e instanceof DecodeError) return true;
+    throw e;
+  }
 }

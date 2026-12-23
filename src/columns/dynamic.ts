@@ -1,9 +1,9 @@
 import { DecodeError } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
 import type { Column } from "./column.js";
-import { createColumn } from "./factory.js";
+import { createColumn, createSentColumn } from "./factory.js";
 import { SharedVariantColumn } from "./shared-variant.js";
-import { canonicalType, VariantColumn, type VariantValue } from "./variant.js";
+import { byName, canonicalType, VariantColumn, type VariantValue } from "./variant.js";
 
 // Dynamic serialization versions: V1 also writes a max types count, V2 does not; the flattened
 // one (output_format_native_use_flattened_dynamic_and_json_serialization) is not read.
@@ -108,12 +108,15 @@ export class DynamicColumn implements Column<VariantValue | null> {
         throw new DecodeError(`unsupported Dynamic serialization version ${version}`);
       }
       if (version === V1) r.uvarint(); // max types
+      const shared = new SharedVariantColumn();
       const names: string[] = [];
       for (let n = r.uvarint(); n > 0; n--) names.push(r.string());
-      const shared = new SharedVariantColumn();
+      names.sort(byName);
+      const cols: Column<unknown>[] = names.map((t) => createSentColumn(t));
+      const at = names.filter((t) => byName(t, shared.type) < 0).length;
       const v = new VariantColumn(
-        [...names.map((t) => createColumn(t)), shared],
-        [...names, shared.type],
+        cols.toSpliced(at, 0, shared),
+        names.toSpliced(at, 0, shared.type),
       );
       v.readPrefix(r);
       this.shared = shared;

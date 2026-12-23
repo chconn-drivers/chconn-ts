@@ -62,6 +62,26 @@ async function table(conn: Connection, name: string, ddl: string): Promise<void>
 describe.each(TRANSPORTS)("Connection.insert over %s (integration)", (transport) => {
   const open = (extra: ConnectOptions = {}) => openAt(urlOf(transport), extra);
 
+  it("stores dates outside 1900 to 2299 exactly", async () => {
+    const conn = await open();
+    const t = "chconn_ts_insert_far_dates";
+    await table(conn, t, "(d Date32, t DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY tuple()");
+    const vals = [-8.64e15, -62_167_219_200_000, -3e12, 10_413_792_000_000, 8.64e15].map(
+      (ms) => new Date(ms),
+    );
+    await conn.insert(`INSERT INTO ${t}`, {
+      d: col("Date32", vals),
+      t: col("DateTime64(3, 'UTC')", vals),
+    });
+    // The server's text of them is another date before 26.7: compare the stored numbers.
+    const got = await rows(conn, `SELECT d, toInt32(d), t, reinterpretAsInt64(t) FROM ${t}`);
+    const day = (v: Date) => Math.floor(v.getTime() / 86_400_000);
+    expect(got).toEqual(
+      vals.map((v) => [new Date(day(v) * 86_400_000), day(v), v, BigInt(v.getTime())]),
+    );
+    await conn.exec(`DROP TABLE ${t}`);
+  });
+
   for (const compression of ["none", "lz4", "zstd"] as const) {
     it(`round-trips every v1 type through a table (compression ${compression})`, async () => {
       const conn = await open({ compression });
