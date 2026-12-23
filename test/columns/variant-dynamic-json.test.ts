@@ -3,12 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import { ArrayColumn } from "../../src/columns/array.js";
 import type { Column } from "../../src/columns/column.js";
 import { DynamicColumn } from "../../src/columns/dynamic.js";
-import { createColumn } from "../../src/columns/factory.js";
+import { createColumn, createSentColumn } from "../../src/columns/factory.js";
 import { inferJsonValue, JsonColumn } from "../../src/columns/json.js";
 import { Int64Column, UInt8Column } from "../../src/columns/numeric.js";
 import {
   decodeSharedValue,
   encodeSharedValue,
+  isTooDeepAt,
   objectFromPaths,
   sharedScratchSize,
   sharedValueColumn,
@@ -17,7 +18,7 @@ import { sharedValueWriter } from "../../src/columns/shared-write.js";
 import { StringColumn } from "../../src/columns/string.js";
 import { formatType, parseType } from "../../src/columns/type-parser.js";
 import { VariantColumn, type VariantValue } from "../../src/columns/variant.js";
-import { DecodeError, UnsupportedTypeError } from "../../src/errors.js";
+import { DecodeError, NeedMoreData, UnsupportedTypeError } from "../../src/errors.js";
 import { decodeBlock, encodeBlock } from "../../src/format/block.js";
 import { NativeReader, NativeWriter } from "../../src/format/index.js";
 import { ByteReader, ByteWriter } from "../../src/internal/bytes.js";
@@ -1218,6 +1219,17 @@ describe("Variant, Dynamic and JSON edge cases", () => {
     expect(b.indexOf(Buffer.from(""))).toBeLessThan(b.indexOf(Buffer.from("\u{10000}")));
   });
 
+  it("does not call a shared value too deep that is refused at any depth", () => {
+    const w = new ByteWriter();
+    w.bytes(Uint8Array.of(0x1e, 0x1f, 0)); // Array(Tuple())
+    w.uvarint(2_000_000); // more elements than are read
+    expect(isTooDeepAt(w.finish(), 64)).toBe(false);
+    const array = Uint8Array.of(0x1e, 0x01, 1, 7); // Array(UInt8), [7]
+    expect([63, 64].map((d) => isTooDeepAt(array, d))).toEqual([false, true]);
+    const dynamic = Uint8Array.of(0x1e, 0x2b, 32, 1, 0x01, 7); // Array(Dynamic), [7]
+    expect([62, 63].map((d) => isTooDeepAt(dynamic, d))).toEqual([false, true]);
+  });
+
   it("refuses an aggregate function's parameter that a number does not hold", () => {
     const value = [1];
     const type = (n: string) => `SimpleAggregateFunction(groupUniqArrayArray(${n}), Array(UInt8))`;
@@ -1272,12 +1284,67 @@ describe("Variant, Dynamic and JSON edge cases", () => {
       expect(all(decodeBlock(new ByteReader(w.finish()), [c]).columns[0] as typeof c)).toEqual(
         rows,
       );
-      // A column has one order: that of another block is refused, not swapped.
-      expect(() =>
-        decodeBlock(block(`Variant(${ea}, ${eb})`, [...u64(0), ...data], 3), [
-          createColumn(c.type),
-        ]),
-      ).toThrow(DecodeError);
+    });
+
+    // Each block has its own order, however often it is tried and whatever was read before.
+    it.each<[type: string, prefix: number[], start: number[], end: number[], row: unknown]>([
+      ["V", u64(0), [], [], rows[0]],
+      ["Tuple(V, UInt16)", u64(0), [], [42, 0], [rows[0], 42]],
+      ["Array(Tuple(V, UInt16))", u64(0), u64(1), [42, 0], [[rows[0], 42]]],
+      ["Map(UInt8, V)", u64(0), [...u64(1), 7], [], new Map([[7, rows[0]]])],
+      ["SimpleAggregateFunction(any, Tuple(V, UInt8))", u64(0), [], [42], [rows[0], 42]],
+      [
+        "JSON(a Tuple(V, UInt8))",
+        [...u64(0), 0, 0, ...u64(0)],
+        [],
+        [42, ...u64(0)],
+        { a: [rows[0], 42] },
+      ],
+    ])("in blocks of either order read into one column: %s", (t, prefix, start, end, row) => {
+      const type = t.replace("V", `Variant(${sb}, ${sa})`);
+      const old = t.replace("V", `Variant(${ea}, ${eb})`);
+      const bytes = (name: string, data: number[], rows = 1): number[] => [
+        ...[1, rows, ...str("c")],
+        ...[...(name.length > 127 ? [(name.length & 127) | 128, name.length >> 7] : [name.length])],
+        ...Buffer.from(name),
+        ...data,
+      ];
+      const sent = bytes(old, [...prefix, ...start, 0, 1, ...end]);
+      const own = bytes(type, [...prefix, ...start, 1, 1, ...end]);
+      const into = [createColumn(type)];
+      for (const b of [sent, own, bytes(old, [], 0), own, sent, sent]) {
+        for (let n = b.length - 12; b[1] === 1 && n < b.length; n++) {
+          const part = new ByteReader(new Uint8Array(b.slice(0, n)));
+          expect(() => decodeBlock(part, into)).toThrow(NeedMoreData);
+        }
+        const c = decodeBlock(new ByteReader(new Uint8Array(b)), into).columns[0];
+        if (c?.length) expect(c.at(0)).toEqual(row);
+      }
+      // The columns of a block, an empty one too, as those of the next.
+      for (const first of [sent, bytes(old, [], 0)]) {
+        const { columns } = decodeBlock(new ByteReader(new Uint8Array(first)));
+        for (const b of [own, sent]) {
+          const c = decodeBlock(new ByteReader(new Uint8Array(b)), columns).columns[0];
+          expect(c?.at(0)).toEqual(row);
+        }
+      }
+    });
+
+    it("an empty Array does not end the order of its block's column", () => {
+      const c = createSentColumn(`Array(Variant(${ea}, ${eb}))`);
+      for (const [data, want] of [
+        [u64(0), []],
+        [[...u64(1), 0, 1], [rows[0]]],
+      ] as const) {
+        const r = new ByteReader(new Uint8Array([...u64(0), ...data]));
+        c.readPrefix(r);
+        c.decode(r, 1);
+        expect(c.at(0)).toEqual(want);
+      }
+      // What is written has the order of its name.
+      c.reset();
+      c.append(rows);
+      expect(all(roundTrip(c).out)).toEqual([rows]);
     });
 
     it("Enums of a Dynamic", () => {

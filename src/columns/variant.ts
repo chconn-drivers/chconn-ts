@@ -79,8 +79,11 @@ export class VariantColumn implements Column<VariantValue | null> {
   /** Row of each row in its variant column. */
   private pos = new Uint32Array(0);
   private len = 0;
-  /** For the next decode only: the index in `cols` of each variant as the data numbers them. */
-  private sent: number[] | undefined;
+  /**
+   * @internal The index in `cols` of each variant as the blocks to be read number them, if they do
+   * otherwise: decodeBlock sets it for each block (see readAs).
+   */
+  sent: number[] | undefined;
 
   /**
    * `sent` (internal) are the type names of the variants as data to be read has them: its order is
@@ -288,7 +291,6 @@ export class VariantColumn implements Column<VariantValue | null> {
       const sent = this.sent;
       // 255 (NULL) has no entry.
       this.disc = sent === undefined ? src.slice() : src.map((d) => sent[d] ?? d);
-      this.sent = undefined;
       this.pos = pos;
       this.len = rows;
     } catch (e) {
