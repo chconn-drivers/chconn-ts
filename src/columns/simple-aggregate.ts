@@ -27,8 +27,8 @@ export class SimpleAggregateFunctionColumn<T> implements Column<T> {
   }
 
   /** @internal */
-  appendDefault(): void {
-    this.inner.appendDefault();
+  appendDefault(masked?: boolean): void {
+    this.inner.appendDefault(masked);
   }
 
   /** @internal */

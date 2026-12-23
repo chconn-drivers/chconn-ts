@@ -157,6 +157,16 @@ describe("appendDefault", () => {
     expect(c.at(0)).toBe("a");
   });
 
+  it.each([
+    "Nullable(Tuple(Enum8('ok' = 1)))",
+    "Nullable(Tuple(Tuple(a Enum8('ok' = 1))))",
+    "Nullable(SimpleAggregateFunction(any, Enum8('ok' = 1)))",
+  ])("the Enum under a NULL of a %s is zero bytes", (type) => {
+    const c = createColumn(type);
+    c.append(null);
+    expect(hex(bytesOf(c))).toBe("01 00");
+  });
+
   it("Nullable(Enum8) with a null round-trips", () => {
     const mk = () => new NullableColumn(new EnumColumn(8, [["a", 1]]));
     const { bytes, decoded } = roundTrip(mk, ["a", null]);
