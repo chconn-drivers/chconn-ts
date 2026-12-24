@@ -134,11 +134,13 @@ describe("compat query() over HTTP equals the official client", () => {
     expect(got).toEqual(want);
   });
 
-  // Not compared with the official client, whose text the server refuses or reads as another time.
-  it("query_params: a Date before 1970", async () => {
+  // Not compared with the official client, whose text a server refuses or reads as another time.
+  it("query_params: a Date before 1970 or after 2299", async () => {
     for (const transport of ["http", "tcp"] as const) {
       await using c = compat(transport);
-      for (const ms of [-1_000, -1_500, -86_401_500, -12_345_678_900, -2_208_988_800_000]) {
+      for (const ms of [
+        -1_000, -1_500, -86_401_500, -12_345_678_900, -2_208_988_800_000, 10_413_792_000_000,
+      ]) {
         const rs = await c.query({
           query: "SELECT toString(toUnixTimestamp64Milli({d:DateTime64(3)})) AS ms",
           format: "JSONEachRow",

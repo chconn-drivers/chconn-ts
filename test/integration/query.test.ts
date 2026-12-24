@@ -305,6 +305,8 @@ describe.each(TRANSPORTS)("Connection.query over %s (integration)", (transport) 
         new Date(-1750),
         new Date(-86400000),
         new Date(Date.UTC(1900, 0, 1, 0, 0, 0, 1)),
+        new Date(Date.UTC(2106, 1, 8)),
+        new Date(Date.UTC(2500, 0, 1)),
       ];
       for (const d of instants) {
         const res = await conn.query(
