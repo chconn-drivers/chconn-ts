@@ -10,13 +10,13 @@
     "driver",
     "typescript"
   ],
-  "homepage": "https://github.com/vahid-sohrabloo/chconn-ts#readme",
+  "homepage": "https://github.com/chconn-drivers/chconn-ts#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vahid-sohrabloo/chconn-ts.git"
+    "url": "git+https://github.com/chconn-drivers/chconn-ts.git"
   },
   "bugs": {
-    "url": "https://github.com/vahid-sohrabloo/chconn-ts/issues"
+    "url": "https://github.com/chconn-drivers/chconn-ts/issues"
   },
   "author": "vahid sohrabloo <vahid4134@gmail.com>",
   "license": "MIT",
