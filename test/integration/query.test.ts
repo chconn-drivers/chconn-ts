@@ -305,6 +305,8 @@ describe.each(TRANSPORTS)("Connection.query over %s (integration)", (transport) 
         new Date(-1750),
         new Date(-86400000),
         new Date(Date.UTC(1900, 0, 1, 0, 0, 0, 1)),
+        new Date(Date.UTC(2106, 1, 8)),
+        new Date(Date.UTC(2500, 0, 1)),
       ];
       for (const d of instants) {
         const res = await conn.query(
@@ -333,6 +335,20 @@ describe.each(TRANSPORTS)("Connection.query over %s (integration)", (transport) 
       }
     });
   }
+
+  it("a DateTime refuses a Date past its range", async () => {
+    const conn = await open();
+    const query = (d: Date) =>
+      conn.query("SELECT toUnixTimestamp({d:DateTime}), toUnixTimestamp({a:Array(DateTime)}[1])", {
+        params: { d, a: [d] },
+      });
+    expect(await rows(await query(new Date(4294967295000)))).toEqual([[4294967295, 4294967295]]);
+    const past = new Date(4294967296000);
+    await expect(query(past)).rejects.toBeInstanceOf(ClickHouseError);
+    await expect(
+      conn.query("SELECT {a:Array(DateTime)}", { params: { a: [past] } }),
+    ).rejects.toBeInstanceOf(ClickHouseError);
+  });
 
   it("binds a calendar day to a Date placeholder as a 'YYYY-MM-DD' string", async () => {
     const conn = await open();

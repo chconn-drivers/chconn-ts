@@ -96,6 +96,19 @@ describe("HttpConnection (integration)", () => {
     await conn.ping();
   });
 
+  it("a DateTime refuses a Date param past its range", async () => {
+    const conn = await open();
+    const past = new Date(4294967296000);
+    for (const [type, d] of [
+      ["DateTime", past],
+      ["Array(DateTime)", [past]],
+    ] as const) {
+      await expect(conn.query(`SELECT {d:${type}}`, { params: { d } })).rejects.toBeInstanceOf(
+        ClickHouseError,
+      );
+    }
+  });
+
   it("passes params and settings", async () => {
     const conn = await open({ settings: { max_threads: 1 } });
     await conn.exec("SELECT throwIf({x:UInt8} != 7 OR getSetting('max_threads') != 1)", {

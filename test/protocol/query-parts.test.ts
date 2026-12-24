@@ -145,7 +145,15 @@ describe("formatParam", () => {
     // The server reads 1 to 4 digits as a year, not an epoch: the seconds are zero-padded to 10.
     expect(formatParam(new Date(0))).toBe("'0000000000'");
     expect(formatParam(new Date(5250))).toBe("'0000000005.250'");
-    expect(formatParam(new Date(Date.UTC(2299, 11, 31, 23, 59, 59)))).toBe("'10413791999'");
+    expect(formatParam(new Date(Date.UTC(2299, 11, 31, 23, 59, 59)))).toBe("'10413791999.000'");
+  });
+
+  // Without it 25.8 and 26.3 read the epoch from 2300 on as ticks of a DateTime64, and every server
+  // reads one past a DateTime as another time.
+  it("formats whole seconds past the last DateTime with a fraction", () => {
+    expect(formatParam(new Date(4294967295000))).toBe("'4294967295'");
+    expect(formatParam(new Date(4294967296000))).toBe("'4294967296.000'");
+    expect(formatParam([new Date(16725225600000)])).toBe("'[\\'16725225600.000\\']'");
   });
 
   it("formats a pre-1970 Date sign-magnitude, as the server reads it", () => {

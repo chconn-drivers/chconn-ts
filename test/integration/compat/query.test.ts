@@ -134,11 +134,13 @@ describe("compat query() over HTTP equals the official client", () => {
     expect(got).toEqual(want);
   });
 
-  // Not compared with the official client, whose text the server refuses or reads as another time.
-  it("query_params: a Date before 1970", async () => {
+  // Not compared with the official client, whose text a server refuses or reads as another time.
+  it("query_params: a Date before 1970 or after 2299", async () => {
     for (const transport of ["http", "tcp"] as const) {
       await using c = compat(transport);
-      for (const ms of [-1_000, -1_500, -86_401_500, -12_345_678_900, -2_208_988_800_000]) {
+      for (const ms of [
+        -1_000, -1_500, -86_401_500, -12_345_678_900, -2_208_988_800_000, 10_413_792_000_000,
+      ]) {
         const rs = await c.query({
           query: "SELECT toString(toUnixTimestamp64Milli({d:DateTime64(3)})) AS ms",
           format: "JSONEachRow",
@@ -146,6 +148,13 @@ describe("compat query() over HTTP equals the official client", () => {
         });
         expect(await rs.json()).toEqual([{ ms: String(ms) }]);
       }
+      // Past the range of a DateTime, which would read it as another time.
+      const past = c.query({
+        query: "SELECT {d:DateTime} AS d",
+        format: "JSONEachRow",
+        query_params: { d: new Date(4_294_967_296_000) },
+      });
+      await expect(past).rejects.toBeInstanceOf(ClickHouseError);
     }
   });
 

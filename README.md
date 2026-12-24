@@ -141,7 +141,7 @@ for (let i = 2n; i < 100_000n; i++) {
 await ins.end();
 ```
 
-Query parameters use `{name:Type}` placeholders and are sent as server-side parameters, never spliced into the SQL. A JS `Date` is an absolute instant: bind it to `DateTime` (whole seconds) or `DateTime64` and the server gets that instant whatever its timezone settings. In an array, an instant within the second before 1970 (-999 to -1 ms) needs 26.8: 25.8 and 26.3 fail to parse it (at the top level it is a `RangeError` on every server), and in an `Array(DateTime)` 26.8 reads it as `1970-01-01 00:00:00`. For a `Date` (calendar day) placeholder, pass a `'YYYY-MM-DD'` string.
+Query parameters use `{name:Type}` placeholders and are sent as server-side parameters, never spliced into the SQL. A JS `Date` is an absolute instant: bind it to `DateTime` (whole seconds from 1970 to 2106-02-07, others are an error) or `DateTime64` and the server gets that instant whatever its timezone settings. In an array, an instant within the second before 1970 (-999 to -1 ms) needs 26.8: 25.8 and 26.3 fail to parse it (at the top level it is a `RangeError` on every server), and in an `Array(DateTime)` 26.8 reads it as `1970-01-01 00:00:00`. For a `Date` (calendar day) placeholder, pass a `'YYYY-MM-DD'` string.
 
 ```ts
 const found: string[] = [];

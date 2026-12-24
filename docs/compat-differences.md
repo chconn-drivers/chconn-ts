@@ -33,6 +33,9 @@ Every intentional difference between `chconn/compat` and the official client.
 - **A `Date` before 1970 in `query_params`** is sent as its signed seconds, which the server reads as that time. The
   official client's text (`00000000-2.500`) is an error on the server or read as another time. A `Date` in the last
   second before 1970 (-999 to -1 ms), whose sign the server drops, and an invalid `Date` throw a `RangeError`.
+- **A `Date` after 2106-02-07 06:28:15 UTC in `query_params`** has its milliseconds in the text also when they are 0, so
+  a `DateTime` refuses it. Without them (the official client) 25.8 and 26.3 read it as a time from 1970 on, and 26.8 as
+  the last `DateTime`; for a `DateTime64`, 25.8 and 26.3 read a time from 2300 on as one of 1970.
 - **A `stream()` row over TCP** has `text` as a prototype getter, not an own property: see the README's difference 6.
 - **A mid-stream server exception** in `text()`, or in `json()` of a single-document format, rejects with the
   `ClickHouseError` (the official client rejects with Node's `Error('aborted')`, code `ECONNRESET`, as the server

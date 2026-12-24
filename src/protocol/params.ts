@@ -2,7 +2,7 @@ import type { ByteWriter } from "../internal/bytes.js";
 
 /**
  * A query parameter value. A `Date` is an absolute instant, sent as its Unix epoch: bind it to a
- * `DateTime` (whole seconds only) or `DateTime64` placeholder and the server gets that instant
+ * `DateTime` (whole seconds in its range only) or `DateTime64` placeholder and the server gets that instant
  * whatever the session or column timezone. For a `Date` (calendar day) placeholder pass a
  * `'YYYY-MM-DD'` string instead. A top-level `Date` within the second before 1970
  * (-999 to -1 ms) throws RangeError: the server would read it with the wrong sign.
@@ -45,16 +45,19 @@ function formatNumber(n: number): string {
 }
 
 /**
- * The Date's epoch: seconds, plus `.sss` when the milliseconds are not 0. The seconds are
- * zero-padded to 10 digits (the server reads 1 to 4 digits as a year) and a negative instant is
- * sign-magnitude (`-1.750` is -1.75 s), as ClickHouse 26.8 reads them.
+ * The Date's epoch: seconds, plus `.sss` when the milliseconds are not 0 or it is past the last
+ * `DateTime`, which then refuses it and would else read another time. 25.8 and 26.3 read whole
+ * seconds from the year 2300 on as ticks of a `DateTime64`. The seconds are zero-padded to 10
+ * digits (the server reads 1 to 4 digits as a year) and a negative instant is sign-magnitude
+ * (`-1.750` is -1.75 s), as ClickHouse 26.8 reads them.
  */
 function formatDate(d: Date): string {
   const ms = d.getTime();
   if (Number.isNaN(ms)) throw new RangeError("cannot encode invalid Date");
   const abs = Math.abs(ms);
   const sec = String(Math.trunc(abs / 1000)).padStart(10, "0");
-  const frac = abs % 1000 === 0 ? "" : `.${String(abs % 1000).padStart(3, "0")}`;
+  const whole = abs % 1000 === 0 && abs < 2 ** 32 * 1000;
+  const frac = whole ? "" : `.${String(abs % 1000).padStart(3, "0")}`;
   return `${ms < 0 ? "-" : ""}${sec}${frac}`;
 }
 
