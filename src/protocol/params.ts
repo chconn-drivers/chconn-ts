@@ -59,7 +59,7 @@ function formatDate(d: Date): string {
 }
 
 /** A top-level Date: the server reads `-0.250` as +0.250 s, so that second is refused. */
-function formatTopDate(d: Date): string {
+export function formatTopDate(d: Date): string {
   const ms = d.getTime();
   if (ms < 0 && ms > -1000) {
     throw new RangeError(

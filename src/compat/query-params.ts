@@ -1,3 +1,5 @@
+import { formatTopDate } from "../protocol/params.js";
+
 /** A Tuple query parameter, rendered `(a,b,…)`, as in @clickhouse/client. */
 export class TupleParam {
   constructor(public readonly values: readonly unknown[]) {}
@@ -19,8 +21,8 @@ export class SettingsMap {
 }
 
 /**
- * @internal A query parameter in the server's `{name:Type}` text form, exactly as the official
- * `formatQueryParams`.
+ * @internal A query parameter in the server's `{name:Type}` text form, as the official
+ * `formatQueryParams` except for a top-level `Date` before 1970 or an invalid one.
  */
 export function formatQueryParam(value: unknown): string {
   return format(value, false);
@@ -61,13 +63,9 @@ function format(value: unknown, inContainer: boolean): string {
   if (Array.isArray(value)) return `[${value.map((v) => format(v, true)).join(",")}]`;
   if (value instanceof Date) {
     // In a container each element is parsed by its type's own parser, which takes a quoted UTC
-    // date for every temporal type; at the top level, unix seconds.
-    if (inContainer) return `'${value.toISOString().slice(0, 10)}'`;
-    const seconds = Math.floor(value.getTime() / 1000)
-      .toString()
-      .padStart(10, "0");
-    const ms = value.getUTCMilliseconds();
-    return ms === 0 ? seconds : `${seconds}.${ms.toString().padStart(3, "0")}`;
+    // date for every temporal type; at the top level, unix seconds. Before 1970 the official text
+    // is refused by the server or read as another time, so this is the native client's.
+    return inContainer ? `'${value.toISOString().slice(0, 10)}'` : formatTopDate(value);
   }
   if (value instanceof TupleParam) return `(${value.values.map((v) => format(v, true)).join(",")})`;
   if (value instanceof Map) return formatEntries(value.entries());

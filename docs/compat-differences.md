@@ -30,6 +30,9 @@ Every intentional difference between `chconn/compat` and the official client.
   On 25.8 and 26.3 the first `database` wins instead, so with a client database other than `default` and a
   `clickhouse_settings.database`, the official client uses the `clickhouse_settings` one and chconn/compat the
   configured one.
+- **A `Date` before 1970 in `query_params`** is sent as its signed seconds, which the server reads as that time. The
+  official client's text (`00000000-2.500`) is an error on the server or read as another time. A `Date` in the last
+  second before 1970 (-999 to -1 ms), whose sign the server drops, and an invalid `Date` throw a `RangeError`.
 - **A `stream()` row over TCP** has `text` as a prototype getter, not an own property: see the README's difference 6.
 - **A mid-stream server exception** in `text()`, or in `json()` of a single-document format, rejects with the
   `ClickHouseError` (the official client rejects with Node's `Error('aborted')`, code `ECONNRESET`, as the server

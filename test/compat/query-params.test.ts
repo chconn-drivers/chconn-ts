@@ -82,6 +82,23 @@ describe("formatQueryParam", () => {
     expect(ours).toBe(theirs);
   });
 
+  // The official text for these, such as "00000000-2.500", is refused by the server or read as
+  // another time.
+  it("a Date before 1970 is its signed seconds", () => {
+    const cases: [number, string][] = [
+      [-1_000, "-0000000001"],
+      [-1_500, "-0000000001.500"],
+      [-86_401_500, "-0000086401.500"],
+      [-2_208_988_800_000, "-2208988800"],
+    ];
+    for (const [ms, text] of cases) expect(formatQueryParam(new Date(ms))).toBe(text);
+  });
+
+  it("a Date that the server would read wrong is refused", () => {
+    expect(() => formatQueryParam(new Date(-500))).toThrow(RangeError);
+    expect(() => formatQueryParam(new Date(Number.NaN))).toThrow(RangeError);
+  });
+
   it("other values throw the official error", () => {
     for (const v of [Symbol("s"), () => 1]) {
       let official: unknown;
