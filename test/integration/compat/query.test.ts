@@ -148,6 +148,13 @@ describe("compat query() over HTTP equals the official client", () => {
         });
         expect(await rs.json()).toEqual([{ ms: String(ms) }]);
       }
+      // Past the range of a DateTime, which would read it as another time.
+      const past = c.query({
+        query: "SELECT {d:DateTime} AS d",
+        format: "JSONEachRow",
+        query_params: { d: new Date(4_294_967_296_000) },
+      });
+      await expect(past).rejects.toBeInstanceOf(ClickHouseError);
     }
   });
 

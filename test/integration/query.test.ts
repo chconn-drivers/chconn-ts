@@ -336,6 +336,20 @@ describe.each(TRANSPORTS)("Connection.query over %s (integration)", (transport) 
     });
   }
 
+  it("a DateTime refuses a Date past its range", async () => {
+    const conn = await open();
+    const query = (d: Date) =>
+      conn.query("SELECT toUnixTimestamp({d:DateTime}), toUnixTimestamp({a:Array(DateTime)}[1])", {
+        params: { d, a: [d] },
+      });
+    expect(await rows(await query(new Date(4294967295000)))).toEqual([[4294967295, 4294967295]]);
+    const past = new Date(4294967296000);
+    await expect(query(past)).rejects.toBeInstanceOf(ClickHouseError);
+    await expect(
+      conn.query("SELECT {a:Array(DateTime)}", { params: { a: [past] } }),
+    ).rejects.toBeInstanceOf(ClickHouseError);
+  });
+
   it("binds a calendar day to a Date placeholder as a 'YYYY-MM-DD' string", async () => {
     const conn = await open();
     const res = await conn.query("SELECT toString({d:Date})", {
