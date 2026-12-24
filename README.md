@@ -33,7 +33,7 @@ npm install chconn
 
 It needs Node.js 24 or later, and also runs on Bun and Deno. It ships ESM and CommonJS builds with type declarations: `import { createPool } from "chconn"`, `require("chconn")`, and `chconn/compat` for the compatible layer.
 
-Source and issues: [github.com/vahid-sohrabloo/chconn-ts](https://github.com/vahid-sohrabloo/chconn-ts). License: [MIT](LICENSE).
+Source and issues: [github.com/chconn-drivers/chconn-ts](https://github.com/chconn-drivers/chconn-ts). License: [MIT](LICENSE).
 
 ## What works in this version
 
