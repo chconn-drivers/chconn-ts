@@ -4,7 +4,7 @@
 
 A zero-dependency TypeScript port of the Go ClickHouse native-protocol driver [chconn](https://github.com/vahid-sohrabloo/chconn).
 
-Version 0.1.0 is the first release: TCP (native protocol) and HTTP clients with a columnar API, and a `@clickhouse/client`-compatible layer, `chconn/compat` (see [Migrating from @clickhouse/client](#migrating-from-clickhouseclient)). It is still 0.x, so a minor version may break the API. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+It has TCP (native protocol) and HTTP clients with a columnar API, and a `@clickhouse/client`-compatible layer, `chconn/compat` (see [Migrating from @clickhouse/client](#migrating-from-clickhouseclient)). It is still 0.x, so a minor version may break the API. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Performance
 
@@ -42,7 +42,7 @@ Source and issues: [github.com/chconn-drivers/chconn-ts](https://github.com/chco
 - 64-bit and wider integers are always `bigint`.
 - Not supported yet: `AggregateFunction`. A result with it throws `UnsupportedTypeError` naming the type.
 
-The types added in 0.1.0 map as follows. Each column's `type` is the server's type string, alias included.
+Some types map as follows. Each column's `type` is the server's type string, alias included.
 
 | ClickHouse type | Column | Value (`at`, `append`) |
 | --- | --- | --- |
