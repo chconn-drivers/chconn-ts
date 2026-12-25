@@ -2,7 +2,9 @@
 
 chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a minor version may break the API; a patch version does not.
 
-## Unreleased
+## 0.2.0
+
+Adds `Variant`, `Dynamic` and `JSON`, and fixes values that were stored or read as others without an error. `append` refuses more values than before, with a RangeError that names the column and the row: those that 0.1.0 changed.
 
 ### Core (`chconn`)
 
