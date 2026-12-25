@@ -1,6 +1,6 @@
 {
   "name": "chconn",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency ClickHouse client for TypeScript over the native TCP protocol and HTTP, with a @clickhouse/client-compatible layer",
   "keywords": [
     "clickhouse",
