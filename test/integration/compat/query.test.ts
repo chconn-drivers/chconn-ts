@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   type ClickHouseClient as OfficialClient,
   SettingsMap as OfficialSettingsMap,
@@ -257,18 +258,26 @@ describe("compat query() over HTTP equals the official client", () => {
       it(name, async () => {
         await using o = official(config ?? {});
         await using c = compat("http", config ?? {});
-        const run = async (cl: ClickHouseClient | OfficialClient) => {
+        const outcome = async (cl: ClickHouseClient | OfficialClient, suffix: string) => {
+          const own = { ...settings };
+          for (const id of ["query_id", "session_id"]) if (id in own) own[id] += suffix;
           try {
             const rs = await (cl as ClickHouseClient).query({
               query: name === "param_x" ? "SELECT {x:UInt8} AS x" : query,
               format: "JSONEachRow",
-              query_id: "given-id",
-              clickhouse_settings: settings,
+              query_id: `given-id${suffix}`,
+              clickhouse_settings: own,
             });
             return { ok: await rs.json(), query_id: rs.query_id };
           } catch (e) {
             return { err: fields(e as Error) };
           }
+        };
+        // Each client has its own ids: the server can still hold those of a query that was
+        // just answered, and refuses a second one with them.
+        const run = async (cl: ClickHouseClient | OfficialClient) => {
+          const suffix = `-${randomUUID()}`;
+          return JSON.parse(JSON.stringify(await outcome(cl, suffix)).replaceAll(suffix, ""));
         };
         // Version rule LAST_DATABASE_PARAMETER_WINS: the official URL holds the setting's
         // database, then the configured one, and 25.8 and 26.3 use the first. compat sends only
