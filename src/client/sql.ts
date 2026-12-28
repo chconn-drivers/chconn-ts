@@ -136,17 +136,21 @@ function unquote(ident: string): string {
  * its first INSERT or SELECT keyword outside parentheses is INSERT.
  */
 export function insertStatement(sql: string): boolean {
-  if (isInsert(sql)) return true;
-  if (!mayTakeData(sql)) return false;
   let depth = 0;
+  let first = true;
+  // `insert` can be a name in a WITH: the keyword comes after a whole item.
+  let item = true;
   for (const t of sqlTokens(sql)) {
-    if (t.kind === "other" && t.text === "(") depth++;
-    else if (t.kind === "other" && t.text === ")") depth--;
-    else if (t.kind === "word" && depth === 0) {
-      const word = t.text.toLowerCase();
-      if (word === "insert") return true;
+    const word = t.kind === "word" ? t.text.toLowerCase() : "";
+    if (first && word !== "insert" && word !== "with") return false;
+    first = false;
+    if (depth === 0) {
+      if (word === "insert" && item) return true;
       if (word === "select") return false;
     }
+    if (t.kind === "other" && t.text === "(") depth++;
+    else if (t.kind === "other" && t.text === ")") depth--;
+    item = t.kind === "other" ? t.text === ")" : word !== "with" && word !== "as";
   }
   return false;
 }
