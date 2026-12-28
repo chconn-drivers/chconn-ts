@@ -23,6 +23,8 @@ export interface Transport {
    * 0 turns that off. Optional: a transport without it never times out.
    */
   setIdleTimeout?(ms: number): void;
+  /** Waits for one turn of the event loop, in which the socket reads what has arrived. */
+  turn?(): Promise<void>;
 }
 
 export interface TcpOptions {
@@ -163,6 +165,10 @@ class TcpTransport implements Transport, AsyncIterableIterator<Uint8Array> {
 
   setIdleTimeout(ms: number): void {
     this.socket.setTimeout(ms);
+  }
+
+  turn(): Promise<void> {
+    return new Promise((resolve) => setImmediate(resolve));
   }
 
   /** @internal Bytes received but not yet consumed (for tests). */

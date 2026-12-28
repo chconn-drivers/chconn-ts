@@ -696,7 +696,7 @@ export class TcpConnection implements Connection {
         const bytes = w.finish();
         // Lets the socket read first what the server sent while the caller built this block: a
         // write that fails destroys the socket, and with it the exception that says why.
-        data = new Promise((resolve) => setImmediate(resolve, bytes));
+        data = this.transport.turn?.().then(() => bytes) ?? Promise.resolve(bytes);
       }
     } catch (e) {
       return Promise.reject(e);
