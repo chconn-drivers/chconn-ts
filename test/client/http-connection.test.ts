@@ -8,6 +8,7 @@ import { HttpConnection } from "../../src/client/http-connection.js";
 import type { InsertStream } from "../../src/client/insert.js";
 import { createPool, Pool } from "../../src/client/pool.js";
 import { createColumn } from "../../src/columns/factory.js";
+import { createClient } from "../../src/compat/index.js";
 import { encodeFrame } from "../../src/compress/frame.js";
 import { ClickHouseError } from "../../src/errors/clickhouse-error.js";
 import {
@@ -43,6 +44,8 @@ async function fake(
   ping = "Ok.\n",
   /** An INSERT (its query in the URL): the handler owns the request body. */
   onInsert?: (req: http.IncomingMessage, res: http.ServerResponse) => void,
+  /** Every answer to a query has no length and ends with its connection. */
+  noLength = false,
 ): Promise<Fake> {
   const requests: http.IncomingHttpHeaders[] = [];
   const urls: string[] = [];
@@ -51,6 +54,12 @@ async function fake(
     requests.push(req.headers);
     urls.push(req.url ?? "");
     if (req.method === "GET" && req.url?.endsWith("/ping")) return void res.end(ping);
+    res.setHeader("X-ClickHouse-Query-Id", "q");
+    if (noLength) {
+      res.useChunkedEncodingByDefault = false;
+      res.shouldKeepAlive = false;
+      res.flushHeaders();
+    }
     if (onInsert && new URL(req.url ?? "/", "http://x").searchParams.has("query")) {
       return onInsert(req, res);
     }
@@ -468,6 +477,108 @@ describe("HttpConnection (fake server)", () => {
     expect((err as ConnectionError).code).toBe("ECONNRESET");
     expect(String(err)).toMatch(/before its body was sent/);
     expect(conn.state).toBe("idle");
+  });
+
+  // A proxy that takes the upload and answers 200 itself: the rows are not stored.
+  it.each(["", "<html>Sign in</html>"])(
+    "a 200 answer %j that is not ClickHouse's rejects inserts and exec",
+    async (page) => {
+      const f = await fake(
+        (_sql, _req, res) => {
+          res.removeHeader("X-ClickHouse-Query-Id");
+          res.end(page);
+        },
+        undefined,
+        (req, res) => {
+          req.resume();
+          res.removeHeader("X-ClickHouse-Query-Id");
+          req.on("end", () => res.end(page));
+        },
+      );
+      const conn = await open(f.url);
+      const n = createColumn("UInt8");
+      n.append(1);
+      for (const run of [
+        () => conn.insert("INSERT INTO t (n)", { n }),
+        () => conn.insert("INSERT INTO t", { format: "JSONEachRow", values: [{ n: 1 }] }),
+        () => conn.exec("CREATE TABLE t (n UInt8) ENGINE = Memory"),
+      ]) {
+        const err = await caught(run());
+        expect(err).toBeInstanceOf(ProtocolError);
+        expect(String(err)).toContain(`not from ClickHouse: HTTP 200${page && `: ${page}`}`);
+        expect(conn.state).toBe("idle");
+      }
+      if (page === "") {
+        const read = async () => {
+          const r = await conn.query("SELECT 1");
+          for await (const _ of r) {
+          }
+        };
+        expect(await caught(read())).toBeInstanceOf(ProtocolError);
+      }
+    },
+  );
+
+  it("insert: a 200 answer with a text that is no known error rejects", async () => {
+    const text = "std::exception. Code: 1001, type: std::bad_alloc";
+    const f = await fake(
+      (_sql, _req, res) => res.end(text),
+      undefined,
+      (req, res) => {
+        req.resume();
+        req.on("end", () => res.end(text));
+      },
+    );
+    const conn = await open(f.url);
+    const n = createColumn("UInt8");
+    n.append(1);
+    for (const p of [
+      () => conn.insert("INSERT INTO t (n)", { n }),
+      () => conn.insert("INSERT INTO t", { format: "JSONEachRow", values: [{ n: 1 }] }),
+      () => conn.exec("INSERT INTO t SELECT 1"),
+      () => conn.exec("WITH (SELECT 1) AS x INSERT INTO t SELECT x"),
+    ]) {
+      expect(String(await caught(p()))).toMatch(/std::bad_alloc/);
+    }
+  });
+
+  it("reads only the start of an endless answer that is not ClickHouse's", async () => {
+    const f = await fake((_sql, _req, res) => {
+      res.sendDate = false;
+      for (const name of res.getHeaderNames()) res.removeHeader(name);
+      const more = () => {
+        while (!res.destroyed && res.write("<html>".repeat(1000)));
+      };
+      res.on("drain", more);
+      more();
+    });
+    const conn = await open(f.url);
+    const e = await caught(conn.exec("CREATE TABLE t (n UInt8) ENGINE = Memory"));
+    expect(String(e)).toMatch(/not from ClickHouse: HTTP 200: <html>/);
+  });
+
+  it.each(["", "Transfer-Encoding: identity\r\n", "Transfer-Encoding: x-chunked\r\n"])(
+    "a 200 answer without a length that ends with the connection rejects (%j)",
+    async (header) => {
+      const f = await fake((_sql, req) => {
+        req.socket.end(
+          `HTTP/1.1 200 OK\r\nX-ClickHouse-Query-Id: q\r\n${header}Connection: close\r\n\r\n`,
+        );
+      });
+      const conn = await open(f.url);
+      expect(String(await caught(conn.query("SELECT 1")))).toMatch(/can be cut/);
+      // The compat ping drops the result.
+      await (conn as HttpConnection).selectDetached("SELECT 1", "q");
+    },
+  );
+
+  it("the compat client takes answers without a length, from its first request on", async () => {
+    const f = await fake((_sql, _req, res) => res.end("1\n"), undefined, undefined, true);
+    const client = createClient({ url: f.url });
+    const rs = await client.query({ query: "SELECT 1", format: "TabSeparated" });
+    expect(await rs.text()).toBe("1\n");
+    await client.close();
+    expect(String(await caught((await open(f.url)).exec("SELECT 1")))).toMatch(/can be cut/);
   });
 
   it("insert: a connection dropped mid-body rejects pending writes with ConnectionError", async () => {

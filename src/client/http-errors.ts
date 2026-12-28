@@ -1,6 +1,6 @@
 import { FrameDecoder } from "../compress/frame.js";
 import { ClickHouseError } from "../errors/clickhouse-error.js";
-import { DecodeError } from "../errors.js";
+import { DecodeError, ProtocolError } from "../errors.js";
 
 const CODE_HEADER = "X-ClickHouse-Exception-Code";
 const TAG_HEADER = "X-ClickHouse-Exception-Tag";
@@ -31,6 +31,26 @@ export function parseHttpError(
   const e = fromBody(status, headers, bodyText);
   serverTexts.set(e, bodyText);
   return e;
+}
+
+/** @internal Whether a response has a header of ClickHouse; one that a proxy gave has none. */
+export function isFromClickHouse(headers: Headers): boolean {
+  for (const name of headers.keys()) if (name.startsWith("x-clickhouse-")) return true;
+  return false;
+}
+
+/** @internal The error for a 200 response that is not ClickHouse's. */
+export function foreignResponse(body: Uint8Array = new Uint8Array()): ProtocolError {
+  const text = foreignText(body);
+  return new ProtocolError(
+    `the response is not from ClickHouse: HTTP 200${text === "" ? "" : `: ${text}`}`,
+  );
+}
+
+/** @internal The start of a body that is not ClickHouse's, for an error message. */
+export function foreignText(body: Uint8Array): string {
+  const text = utf8.decode(body).trim();
+  return text.length > MAX_FOREIGN_TEXT ? `${text.slice(0, MAX_FOREIGN_TEXT)}…` : text;
 }
 
 /** The body text each HTTP ClickHouseError was parsed from. */

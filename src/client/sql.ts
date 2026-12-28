@@ -130,3 +130,97 @@ function unquote(ident: string): string {
   }
   return ident.slice(1, -1).replaceAll(q + q, q);
 }
+
+/**
+ * The statement is an INSERT, also after a WITH clause (`WITH 1 AS y INSERT INTO t SELECT y`), in
+ * which `insert` alone can be a name.
+ */
+export function insertStatement(sql: string): boolean {
+  let depth = 0;
+  let last: string | undefined;
+  for (const t of sqlTokens(sql)) {
+    const word = t.kind === "word" ? t.text.toLowerCase() : "";
+    if (last === undefined && word !== "with") return word === "insert";
+    if (depth === 0 && last === "insert" && word === "into") return true;
+    if (t.kind === "other" && t.text === "(") depth++;
+    else if (t.kind === "other" && t.text === ")") depth--;
+    last = word;
+  }
+  return false;
+}
+
+/** The opening of a heredoc string, `$$` or `$tag$`. */
+const heredocTag = /^\$\w*\$/;
+
+export interface SqlToken {
+  kind: "word" | "quoted" | "string" | "other";
+  text: string;
+}
+
+/**
+ * The SQL's tokens, as far as the checks here need them: whitespace and comments (`--` and `#` to
+ * the end of the line, nested `/* … *\/`) left out; a string literal ('…') as one token; a quoted
+ * identifier (`…` or "…") as its name; words; any other character on its own.
+ */
+export function* sqlTokens(sql: string): Generator<SqlToken> {
+  const n = sql.length;
+  let i = 0;
+  while (i < n) {
+    const c = sql[i] as string;
+    if (/\s/.test(c)) {
+      i++;
+    } else if (c === "#" || sql.startsWith("--", i)) {
+      const end = sql.indexOf("\n", i);
+      i = end < 0 ? n : end + 1;
+    } else if (sql.startsWith("/*", i)) {
+      let depth = 0;
+      while (i < n) {
+        if (sql.startsWith("/*", i)) {
+          depth++;
+          i += 2;
+        } else if (sql.startsWith("*/", i)) {
+          i += 2;
+          if (--depth === 0) break;
+        } else {
+          i++;
+        }
+      }
+    } else if (c === "'" || c === "`" || c === '"') {
+      let text = "";
+      i++;
+      while (i < n) {
+        const d = sql[i] as string;
+        if (d === "\\" && i + 1 < n) {
+          text += sql[i + 1];
+          i += 2;
+        } else if (d === c && sql[i + 1] === c) {
+          text += c;
+          i += 2;
+        } else if (d === c) {
+          i++;
+          break;
+        } else {
+          text += d;
+          i++;
+        }
+      }
+      yield { kind: c === "'" ? "string" : "quoted", text };
+    } else if (c === "$" && heredocTag.test(sql.slice(i, i + 258))) {
+      // A heredoc string: $tag$ … $tag$.
+      const tag = sql.slice(i, sql.indexOf("$", i + 1) + 1);
+      const end = sql.indexOf(tag, i + tag.length);
+      const stop = end < 0 ? n : end;
+      yield { kind: "string", text: sql.slice(i + tag.length, stop) };
+      i = end < 0 ? n : end + tag.length;
+    } else {
+      const word = /^[\p{L}\p{N}_$]+/u.exec(sql.slice(i, i + 256))?.[0];
+      if (word === undefined) {
+        yield { kind: "other", text: c };
+        i++;
+      } else {
+        yield { kind: "word", text: word };
+        i += word.length;
+      }
+    }
+  }
+}
