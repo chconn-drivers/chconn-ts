@@ -238,6 +238,9 @@ const SETTINGS_CHECK_CODES = new Set([164, 452]);
 /** Most accepted settings a connection remembers; past it, it forgets them all (a bound on memory). */
 const MAX_ACCEPTED_SETTINGS = 1024;
 
+/** How long a failed write waits for what the server sent before it closed the connection. */
+const REASON_MS = 1000;
+
 /** The stream is out of sync or gone: the connection cannot continue. */
 const isFatal = (e: unknown): boolean =>
   e instanceof ProtocolError || e instanceof DecodeError || e instanceof ConnectionError;
@@ -254,6 +257,8 @@ export class TcpConnection implements Connection {
   private readonly ctx: PacketContext;
   private readonly messages: AsyncGenerator<ServerMessage, void>;
   private inflight: Promise<ServerMessage> | undefined;
+  /** The error of the first write that failed. */
+  private failure: Promise<unknown> | undefined;
   /** The transport's chunks ended (the peer or `close()` closed the socket). */
   private sourceEnded = false;
   /**
@@ -603,9 +608,34 @@ export class TcpConnection implements Connection {
     try {
       await this.transport.write(data);
     } catch (e) {
-      this.destroy();
-      throw e;
+      throw await this.writeFailure(e);
     }
+  }
+
+  /**
+   * Closes the connection after a failed write, and gives its error: the exception that the server
+   * sent before it closed the connection, such as for a block it refuses, or else `e`.
+   */
+  private writeFailure(e: unknown): Promise<unknown> {
+    this.failure ??= (async () => {
+      if (!(e instanceof ConnectionError) || this.current === "closed") return e;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<undefined>((resolve) => {
+        timer = setTimeout(resolve, REASON_MS, undefined);
+      });
+      try {
+        for (;;) {
+          const m = await Promise.race([this.next(), late]);
+          if (m === undefined) return e;
+          if (m.kind === "exception") return m.error;
+        }
+      } catch {
+        return e; // the end of what the server sent
+      } finally {
+        clearTimeout(timer);
+      }
+    })().finally(() => this.destroy());
+    return this.failure;
   }
 
   /** @internal Writes a Query packet and the empty Data block that ends its (empty) input. */
@@ -654,14 +684,17 @@ export class TcpConnection implements Connection {
   /** @internal Writes one Data packet; its columns are encoded before this returns. */
   sendData(columns: Record<string, Column<unknown>>): Promise<void> {
     const compression = this.options.compression;
-    if (compression !== "zstd") {
-      return this.send((w) => encodeData(w, this.negotiated, columns, compression, this.info));
-    }
-    // ZSTD compresses on zlib's threads while the caller builds the next block.
     if (this.current === "closed") return Promise.reject(new ConnectionClosedError());
     let data: Promise<Uint8Array>;
     try {
-      data = encodeDataAsync(this.negotiated, columns, compression, this.info);
+      if (compression === "zstd") {
+        // ZSTD compresses on zlib's threads while the caller builds the next block.
+        data = encodeDataAsync(this.negotiated, columns, compression, this.info);
+      } else {
+        const w = new ByteWriter();
+        encodeData(w, this.negotiated, columns, compression, this.info);
+        data = Promise.resolve(w.finish());
+      }
     } catch (e) {
       return Promise.reject(e);
     }
@@ -675,11 +708,13 @@ export class TcpConnection implements Connection {
     const run = this.writeChain.then(async () => {
       try {
         const bytes = await data;
+        // Lets the socket read what the server has sent: a write that fails destroys the socket,
+        // and with it the exception that says why.
+        await this.transport.turn?.();
         if (this.current === "closed") throw new ConnectionClosedError();
         await this.transport.write(bytes);
       } catch (e) {
-        this.destroy();
-        throw e;
+        throw await this.writeFailure(e);
       } finally {
         this.asyncWrites--;
       }
@@ -690,7 +725,10 @@ export class TcpConnection implements Connection {
 
   /** @internal Writes the empty Data block that ends an INSERT's data. */
   sendEndOfData(): Promise<void> {
-    return this.send((w) => encodeEmptyData(w, this.negotiated, this.options.compression));
+    if (this.current === "closed") return Promise.reject(new ConnectionClosedError());
+    const w = new ByteWriter();
+    encodeEmptyData(w, this.negotiated, this.options.compression);
+    return this.writeInOrder(Promise.resolve(w.finish()));
   }
 
   /**

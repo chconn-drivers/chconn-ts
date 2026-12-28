@@ -4,6 +4,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 
 ## Unreleased
 
+- Over TCP, an insert whose block the server refuses while more is sent rejects with the server's exception: it was a `ConnectionError` `EPIPE`, as the server closes the connection.
 - A `clickhouse://` URL with port 8123 uses HTTP, and one with port 8443 HTTPS, in the core and the compat layer; so do `ConnectOptions` with one of these ports and no `transport`. They failed before, unless the server had the native protocol there: set `transport` to `tcp` for that (a new option in the compat layer).
 
 ## 0.2.0
