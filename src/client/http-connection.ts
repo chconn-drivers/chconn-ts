@@ -60,7 +60,7 @@ import {
   awaitsData,
   httpInsertSql,
   insertColumnList,
-  isInsert,
+  insertStatement,
   jsonInsertSql,
   mayTakeData,
 } from "./sql.js";
@@ -721,7 +721,7 @@ export class HttpConnection implements Connection {
   async selectDetached(sql: string, queryId: string, signal?: AbortSignal): Promise<void> {
     if (this.current === "closed") throw new ConnectionClosedError();
     const target = { ...this.target(), database: "", sessionId: undefined, roles: undefined };
-    const res = await this.post({ sql, queryId }, signal, undefined, { target });
+    const res = await this.post({ sql, queryId }, signal, undefined, { target, raw: true });
     await this.readAll(res);
   }
 
@@ -797,7 +797,7 @@ export class HttpConnection implements Connection {
     const res = await this.post(s, signal, data);
     if (!keep) await this.checkOrigin(res);
     const { body, error } =
-      s.body === "json" || isInsert(s.sql)
+      s.body === "json" || insertStatement(s.sql)
         ? await this.drainInsert(res)
         : await this.drain(res, keep);
     if (error !== undefined) throw error;

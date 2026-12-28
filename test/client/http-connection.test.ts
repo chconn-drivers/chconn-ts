@@ -528,6 +528,7 @@ describe("HttpConnection (fake server)", () => {
       () => conn.insert("INSERT INTO t (n)", { n }),
       () => conn.insert("INSERT INTO t", { format: "JSONEachRow", values: [{ n: 1 }] }),
       () => conn.exec("INSERT INTO t SELECT 1"),
+      () => conn.exec("WITH (SELECT 1) AS x INSERT INTO t SELECT x"),
     ]) {
       expect(String(await caught(p()))).toMatch(/std::bad_alloc/);
     }
@@ -543,6 +544,8 @@ describe("HttpConnection (fake server)", () => {
       });
       const conn = await open(f.url);
       expect(String(await caught(conn.query("SELECT 1")))).toMatch(/can be cut/);
+      // The compat ping drops the result.
+      await (conn as HttpConnection).selectDetached("SELECT 1", "q");
     },
   );
 

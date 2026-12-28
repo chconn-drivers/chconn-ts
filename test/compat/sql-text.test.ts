@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { insertStatement, type SqlToken, sqlTokens } from "../../src/client/sql.js";
 import {
   formatClause,
-  insertStatement,
   outputSettingIn,
-  type SqlToken,
-  sqlTokens,
   statefulStatement,
   withoutTrailingSemi,
 } from "../../src/compat/sql-text.js";

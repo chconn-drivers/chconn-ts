@@ -8,6 +8,7 @@ import { HttpConnection, type RawRequest, type RawResponse } from "../client/htt
 import { OWN_PARAMETERS } from "../client/http-request.js";
 import { createPool, Pool } from "../client/pool.js";
 import type { QueryResult as NativeResult } from "../client/query.js";
+import { insertStatement } from "../client/sql.js";
 import type { Column } from "../columns/column.js";
 import { ClickHouseError as ChconnClickHouseError } from "../errors/clickhouse-error.js";
 import type { Block } from "../format/block.js";
@@ -48,7 +49,6 @@ import { type NativeBody, type ResponseHeaders, ResultSet } from "./result-set.j
 import { SharedRead } from "./shared-read.js";
 import {
   formatClause,
-  insertStatement,
   outputSettingIn,
   statefulStatement,
   withoutTrailingSemi,
