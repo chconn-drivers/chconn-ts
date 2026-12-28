@@ -157,6 +157,7 @@ describe("insertStatement", () => {
       "WITH 1 AS y INSERT INTO t FORMAT CSV",
       "WITH (SELECT 1) AS y INSERT INTO t SELECT y",
       "WITH a AS (SELECT 1) INSERT INTO t SELECT 1",
+      "WITH 1 AS with INSERT INTO t SELECT 1",
       "/* a /* b */ c */ INSERT INTO t SELECT 1",
     ]) {
       expect(insertStatement(sql), sql).toBe(true);
@@ -172,6 +173,8 @@ describe("insertStatement", () => {
       "WITH 1 AS insert SELECT insert",
       "WITH insert AS (SELECT 1) SELECT 1",
       "WITH 1 AS a, insert AS b SELECT 1",
+      "WITH {insert:UInt64} AS n SELECT n",
+      "WITH 1 AS insert, NOT insert AS x SELECT x",
       "CREATE TABLE t (x UInt8)",
     ]) {
       expect(insertStatement(sql), sql).toBe(false);

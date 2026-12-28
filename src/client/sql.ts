@@ -132,25 +132,19 @@ function unquote(ident: string): string {
 }
 
 /**
- * The statement is an INSERT, also after a WITH clause (`WITH 1 AS y INSERT INTO t SELECT y`):
- * its first INSERT or SELECT keyword outside parentheses is INSERT.
+ * The statement is an INSERT, also after a WITH clause (`WITH 1 AS y INSERT INTO t SELECT y`), in
+ * which `insert` alone can be a name.
  */
 export function insertStatement(sql: string): boolean {
   let depth = 0;
-  let first = true;
-  // `insert` can be a name in a WITH: the keyword comes after a whole item.
-  let item = true;
+  let last: string | undefined;
   for (const t of sqlTokens(sql)) {
     const word = t.kind === "word" ? t.text.toLowerCase() : "";
-    if (first && word !== "insert" && word !== "with") return false;
-    first = false;
-    if (depth === 0) {
-      if (word === "insert" && item) return true;
-      if (word === "select") return false;
-    }
+    if (last === undefined && word !== "with") return word === "insert";
+    if (depth === 0 && last === "insert" && word === "into") return true;
     if (t.kind === "other" && t.text === "(") depth++;
     else if (t.kind === "other" && t.text === ")") depth--;
-    item = t.kind === "other" ? t.text === ")" : word !== "with" && word !== "as";
+    last = word;
   }
   return false;
 }
