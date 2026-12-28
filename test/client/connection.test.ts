@@ -672,6 +672,34 @@ describe("InsertStream", () => {
     expect(conn.state).toBe("idle");
   });
 
+  it("a write that fails gives the exception that the server sent before", async () => {
+    // The server refuses a block and closes the connection while the client still sends.
+    for (const end of [false, true]) {
+      for (const reason of [exception(469, "not_five"), undefined]) {
+        const { conn, t } = await open();
+        t.onWrite = () => {
+          t.onWrite = undefined;
+          t.serve(INSERT_HEADER);
+        };
+        const s = await conn.insertStream("INSERT INTO t VALUES");
+        s.append(1n);
+        await s.flush();
+        if (reason !== undefined) t.serve(reason);
+        t.closed = true;
+        s.append(1n);
+        const e = await caught(end ? s.end() : s.flush());
+        if (reason === undefined) {
+          expect(e).toBeInstanceOf(ConnectionError);
+          expect((e as ConnectionError).code).toBe("EPIPE");
+        } else {
+          expect(e).toBeInstanceOf(ClickHouseError);
+          expect((e as ClickHouseError).code).toBe(469);
+        }
+        expect(conn.state).toBe("closed");
+      }
+    }
+  });
+
   it("disposing during the ping after an insert error waits for the connection", async () => {
     const { conn, t } = await open();
     t.onWrite = () => {
