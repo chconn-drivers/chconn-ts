@@ -1,4 +1,4 @@
-import type { ConnectOptions } from "../client/config.js";
+import { type ConnectOptions, isHttpPort } from "../client/config.js";
 import { ClickHouseLogLevel, DefaultLogger, type Logger, LogWriter } from "./logger.js";
 
 /** ClickHouse settings, sent as `clickhouse_settings`. */
@@ -28,8 +28,8 @@ export interface JSONHandling {
 export interface ClickHouseClientConfigOptions {
   /**
    * Default `http://localhost:8123`. `http://`/`https://` use ClickHouse's HTTP interface;
-   * `clickhouse://`/`clickhouses://` the native TCP protocol. URL parameters are read as by
-   * @clickhouse/client, and win over these options (with a warning).
+   * `clickhouse://`/`clickhouses://` the native TCP protocol, or HTTP with port 8123 or 8443.
+   * URL parameters are read as by @clickhouse/client, and win over these options (with a warning).
    */
   url?: string | URL;
   /** @deprecated Use `url`. */
@@ -182,7 +182,11 @@ export function resolveConfig(options: ClickHouseClientConfigOptions = {}): Reso
   mergeConfigs(config, configFromUrl(url), logger);
   checkSupported(config);
 
-  const scheme = SCHEMES[url.protocol] as (typeof SCHEMES)[string];
+  let scheme = SCHEMES[url.protocol] as (typeof SCHEMES)[string];
+  const port = url.port === "" ? scheme.port : Number(url.port);
+  if (scheme.transport === "tcp" && isHttpPort(port)) {
+    scheme = { transport: "http", tls: scheme.tls || port === 8443, port };
+  }
   const logLevel = config.log?.level ?? ClickHouseLogLevel.WARN;
   const requestTimeout = config.request_timeout ?? 30_000;
   const settings = config.clickhouse_settings ?? {};
@@ -200,7 +204,7 @@ export function resolveConfig(options: ClickHouseClientConfigOptions = {}): Reso
   const connect: ConnectOptions = {
     transport: scheme.transport,
     host: url.hostname.replace(/^\[(.*)\]$/, "$1"),
-    port: url.port === "" ? scheme.port : Number(url.port),
+    port,
     ...(scheme.tls ? { tls: true } : {}),
     user: config.username ?? "default",
     password: config.password ?? "",

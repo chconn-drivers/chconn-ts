@@ -11,8 +11,9 @@ import {
 
 export interface ConnectOptions {
   /**
-   * `tcp` (default): the native protocol. `http`: ClickHouse's HTTP interface, one request per
-   * statement.
+   * `tcp`: the native protocol. `http`: ClickHouse's HTTP interface, one request per statement.
+   * The default is `http` with port 8123 or 8443 (the latter with `tls`, unless that is `false`),
+   * which are HTTP's, and `tcp` otherwise.
    */
   transport?: "tcp" | "http";
   /** Default `localhost`. */
@@ -159,9 +160,15 @@ const SCHEMES: Record<string, { transport: "tcp" | "http"; tls: boolean } | unde
   "https:": { transport: "http", tls: true },
 };
 
+/** @internal Whether a port is one of ClickHouse's HTTP ones, where no transport is named. */
+export const isHttpPort = (port: number | undefined): boolean =>
+  port === HTTP_PORT || port === HTTPS_PORT;
+
 /**
  * Parses `clickhouse://user:pass@host:port/db?key=value` (`clickhouses://` for TLS), or the same
- * with `http://` / `https://` for the HTTP transport. The keys
+ * with `http://` / `https://` for the HTTP transport. Port 8123 is HTTP with `clickhouse://` too,
+ * and 8443 HTTPS; for a native protocol on one of them set `transport` to `tcp` in the result (and
+ * `tls` for 8443). The keys
  * `compression`, `connect_timeout_ms`, `cancel_timeout_ms`, `quota_key` and `client_name` set the
  * matching option; `user` and `password` throw RangeError (use `user:password@`); every other key
  * becomes a setting (over HTTP, not one the HTTP interface reads as its own parameter). Throws
@@ -181,12 +188,14 @@ export function parseConnectionUrl(url: string): ConnectOptions {
       `unsupported connection URL scheme "${u.protocol}": use clickhouse://, clickhouses://, http:// or https://`,
     );
   }
-  const { transport, tls } = scheme;
+  const port = u.port === "" ? undefined : Number(u.port);
+  const transport = isHttpPort(port) ? "http" : scheme.transport;
+  const tls = scheme.tls || (scheme.transport === "tcp" && port === HTTPS_PORT);
 
   const o: ConnectOptions = {};
   const host = u.hostname.replace(/^\[(.*)\]$/, "$1");
   if (host !== "") o.host = host;
-  o.port = u.port === "" ? defaultPort(transport, tls) : Number(u.port);
+  o.port = port ?? defaultPort(transport, tls);
   if (tls) o.tls = true;
   if (u.username !== "") o.user = decode(u.username, "user");
   if (u.password !== "") o.password = decode(u.password, "password");
@@ -256,8 +265,8 @@ export function timeoutMs(name: string, value: number | undefined, fallback: num
 
 /** @internal Applies the defaults; throws RangeError on an invalid option. */
 export function resolveOptions(o: ConnectOptions): ResolvedOptions {
-  const tls = o.tls ?? false;
-  const transport = o.transport ?? "tcp";
+  const transport = o.transport ?? (isHttpPort(o.port) ? "http" : "tcp");
+  const tls = o.tls ?? (o.transport === undefined && o.port === HTTPS_PORT);
   if (transport !== "tcp" && transport !== "http") {
     throw new RangeError(`transport must be "tcp" or "http"`);
   }

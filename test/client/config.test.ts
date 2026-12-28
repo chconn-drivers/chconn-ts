@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { parseConnectionUrl, redact, resolveOptions } from "../../src/client/config.js";
+import {
+  type ConnectOptions,
+  parseConnectionUrl,
+  redact,
+  resolveOptions,
+} from "../../src/client/config.js";
 import { connect } from "../../src/client/connection.js";
 import { createPool } from "../../src/client/pool.js";
 
@@ -90,6 +95,36 @@ describe("parseConnectionUrl", () => {
   it("accepts compression=zstd", () => {
     expect(parseConnectionUrl("clickhouse://h?compression=zstd").compression).toBe("zstd");
     expect(resolveOptions({ compression: "zstd" }).compression).toBe("zstd");
+  });
+
+  it("selects HTTP for clickhouse:// on port 8123 and HTTPS on 8443", () => {
+    const of = (url: string) => {
+      const { transport, port, tls } = parseConnectionUrl(url);
+      return { transport, port, tls: tls ?? false };
+    };
+    const http = { transport: "http", port: 8123, tls: false };
+    const https = { transport: "http", port: 8443, tls: true };
+    expect(of("clickhouse://h:8123/db")).toEqual(http);
+    expect(of("clickhouse://h:8443")).toEqual(https);
+    expect(of("clickhouses://h:8443")).toEqual(https);
+    expect(of("clickhouses://h:8123")).toEqual({ ...http, tls: true });
+    expect(of("http://h:8443")).toEqual({ ...http, port: 8443 });
+    expect(of("clickhouse://h:9000")).toEqual({ transport: "tcp", port: 9000, tls: false });
+    expect(of("clickhouse://h")).toEqual({ transport: "tcp", port: 9000, tls: false });
+    expect(of("clickhouses://h")).toEqual({ transport: "tcp", port: 9440, tls: true });
+  });
+
+  it("selects HTTP for port 8123 or 8443 in options that name no transport", () => {
+    const of = (o: ConnectOptions) => {
+      const { transport, tls } = resolveOptions(o);
+      return [transport, tls];
+    };
+    expect(of({ port: 8123 })).toEqual(["http", false]);
+    expect(of({ port: 8443 })).toEqual(["http", true]);
+    expect(of({ port: 8443, tls: false })).toEqual(["http", false]);
+    expect(of({ port: 8443, transport: "tcp" })).toEqual(["tcp", false]);
+    expect(of({ port: 8443, transport: "http" })).toEqual(["http", false]);
+    expect(of({ port: 9000 })).toEqual(["tcp", false]);
   });
 
   it("throws RangeError on another scheme or a bad option value", () => {
