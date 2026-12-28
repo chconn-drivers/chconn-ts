@@ -97,6 +97,8 @@ The URL scheme picks the transport; the API is the same.
 | `clickhouse://`, `clickhouses://` (TLS) | TCP, the native protocol | 9000, 9440 |
 | `http://`, `https://` | HTTP | 8123, 8443 |
 
+`clickhouse://` with port 8123 is HTTP too, and with port 8443 HTTPS. For a server that has the native protocol on one of these ports, connect with `{ ...parseConnectionUrl(url), transport: "tcp", tls: false }`.
+
 - **TCP** is the faster one for the core API and for compat selects (compat inserts are faster over HTTP, see [Performance](#performance)), and the complete one: server logs and profile events, totals and extremes, an insert header that types untyped `append` calls, and a result header even for empty results.
 - **HTTP** goes where TCP cannot: through proxies and load balancers that pass ClickHouse's HTTP interface through as is (set `pathname` and `httpHeaders` in `ConnectOptions` when the proxy needs a path or headers), and to servers where only 8123 (or 8443) is open. It carries the same Native blocks, so large reads and bulk inserts stay columnar. One `HttpConnection` runs one statement at a time, like a TCP one; a pool gives you parallel requests.
 
