@@ -764,7 +764,7 @@ export class HttpConnection implements Connection {
     if (
       o.raw !== true &&
       !res.headers.has("content-length") &&
-      !res.headers.has("transfer-encoding")
+      !/\bchunked\s*$/i.test(res.headers.get("transfer-encoding") ?? "")
     ) {
       await res.chunks[Symbol.asyncIterator]().return?.();
       throw new ProtocolError(

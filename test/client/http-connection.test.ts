@@ -527,13 +527,18 @@ describe("HttpConnection (fake server)", () => {
     }
   });
 
-  it("a 200 answer without a length that ends with the connection rejects", async () => {
-    const f = await fake((_sql, req) => {
-      req.socket.end("HTTP/1.1 200 OK\r\nX-ClickHouse-Query-Id: q\r\nConnection: close\r\n\r\n");
-    });
-    const conn = await open(f.url);
-    expect(String(await caught(conn.query("SELECT 1")))).toMatch(/can be cut/);
-  });
+  it.each(["", "Transfer-Encoding: identity\r\n"])(
+    "a 200 answer without a length that ends with the connection rejects (%j)",
+    async (header) => {
+      const f = await fake((_sql, req) => {
+        req.socket.end(
+          `HTTP/1.1 200 OK\r\nX-ClickHouse-Query-Id: q\r\n${header}Connection: close\r\n\r\n`,
+        );
+      });
+      const conn = await open(f.url);
+      expect(String(await caught(conn.query("SELECT 1")))).toMatch(/can be cut/);
+    },
+  );
 
   it("insert: a connection dropped mid-body rejects pending writes with ConnectionError", async () => {
     const f = await fake(undefined, undefined, (req) => {
