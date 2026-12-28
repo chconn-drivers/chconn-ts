@@ -31,6 +31,9 @@ import { type ResolvedOptions, redact } from "./config.js";
 import type { ConnectionState, StatementOptions } from "./connection.js";
 import {
   errorBodyText,
+  foreignResponse,
+  foreignText,
+  isFromClickHouse,
   parseHttpError,
   type SplitBody,
   splitStreamException,
@@ -434,6 +437,7 @@ export class HttpConnection implements Connection {
           target,
           compression: compressResponse,
           anyStatus: o.ignoreErrorResponse === true,
+          raw: true,
         },
       );
     } catch (e) {
@@ -637,7 +641,8 @@ export class HttpConnection implements Connection {
       if (e instanceof ClickHouseError) return [{ kind: "exception", error: e }];
       throw e;
     }
-    const { error } = await this.drain(res, false);
+    await this.checkOrigin(res);
+    const { error } = await this.drainInsert(res);
     if (error !== undefined) return [{ kind: "exception", error }];
     const progress = summary(res.headers);
     return progress === undefined
@@ -741,6 +746,8 @@ export class HttpConnection implements Connection {
       target?: HttpTarget;
       compression?: boolean;
       anyStatus?: boolean;
+      /** For `raw()`, whose caller gets the response as it is. */
+      raw?: boolean;
     } = {},
   ): Promise<HttpResponse> {
     const compressed = o.compression ?? this.options.compression !== "none";
@@ -753,6 +760,16 @@ export class HttpConnection implements Connection {
     if (res.status !== 200 && o.anyStatus !== true) {
       const body = await this.readAll(res, false);
       throw parseHttpError(res.status, res.headers, errorBodyText(body, compressed));
+    }
+    if (
+      o.raw !== true &&
+      !res.headers.has("content-length") &&
+      !res.headers.has("transfer-encoding")
+    ) {
+      await res.chunks[Symbol.asyncIterator]().return?.();
+      throw new ProtocolError(
+        "the response has no length and is not chunked, so it can be cut without a sign of it",
+      );
     }
     return res;
   }
@@ -771,7 +788,9 @@ export class HttpConnection implements Connection {
     data?: AsyncIterable<Uint8Array>,
   ): Promise<Uint8Array> {
     const res = await this.post(s, signal, data);
-    const { body, error } = await this.drain(res, keep);
+    if (!keep) await this.checkOrigin(res);
+    const { body, error } =
+      s.body === "json" ? await this.drainInsert(res) : await this.drain(res, keep);
     if (error !== undefined) throw error;
     const progress = summary(res.headers);
     if (progress !== undefined) onProgress?.(progress);
@@ -795,6 +814,21 @@ export class HttpConnection implements Connection {
     const kept: Uint8Array[] = [];
     for await (const c of this.data(res, split)) if (keep) kept.push(c.slice());
     return { body: concat(kept), error: split.error };
+  }
+
+  /** Rejects with ProtocolError a 200 response that a proxy gave in place of ClickHouse. */
+  private async checkOrigin(res: HttpResponse): Promise<void> {
+    if (isFromClickHouse(res.headers)) return;
+    throw foreignResponse(await this.readAll(res, false));
+  }
+
+  /** `drain` for the response of an INSERT, which has no data: any is a ProtocolError. */
+  private async drainInsert(res: HttpResponse): ReturnType<HttpConnection["drain"]> {
+    const r = await this.drain(res, true);
+    if (r.error === undefined && r.body.length > 0) {
+      throw new ProtocolError(`unexpected response to an INSERT: ${foreignText(r.body)}`);
+    }
+    return r;
   }
 
   /**
@@ -939,6 +973,7 @@ class NativeBody {
   /** Where the decoder puts the block being read. */
   private into: readonly Column<unknown>[] | undefined;
   private started = false;
+  private hasData = false;
   /** The first block, read for the header and not returned yet; `raw` is its bytes. */
   private first: { block: Block; raw: Uint8Array } | undefined;
   /** `end`, once the summary was returned before it. */
@@ -974,6 +1009,7 @@ class NativeBody {
       this.started = true;
       this.first = await this.pull(undefined);
       if (this.first === undefined) return this.end();
+      this.hasData = true;
       const { names, columns, types } = this.first.block;
       return { kind: "data", block: Block.create(0, names, columns, types) };
     }
@@ -1013,6 +1049,7 @@ class NativeBody {
     const error = this.split.error;
     if (error !== undefined) return { kind: "exception", error };
     if (!this.res.complete) throw this.reset();
+    if (!this.hasData && !isFromClickHouse(this.res.headers)) throw foreignResponse();
     this.ending = true;
     const progress = summary(this.res.headers);
     return progress === undefined ? { kind: "end" } : { kind: "progress", progress };
