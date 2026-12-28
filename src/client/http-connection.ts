@@ -147,7 +147,11 @@ export class HttpConnection implements Connection {
   async start(): Promise<void> {
     await this.pingRequest(undefined);
     if (this.current === "closed") throw new ConnectionClosedError();
-    const body = utf8.decode(await this.run({ sql: SERVER_INFO_SQL }, undefined, true));
+    // `raw`, as JSON that is cut does not parse, and the compat layer takes such answers.
+    const res = await this.post({ sql: SERVER_INFO_SQL }, undefined, undefined, { raw: true });
+    const { body: json, error } = await this.drain(res, true);
+    if (error !== undefined) throw error;
+    const body = utf8.decode(json);
     let row: { v?: unknown; tz?: unknown; name?: unknown };
     try {
       row = JSON.parse(body) as typeof row;
@@ -193,7 +197,6 @@ export class HttpConnection implements Connection {
       await this.run(
         { sql, params: opts.params, settings: opts.settings, queryId: opts.queryId },
         opts.signal,
-        false,
         opts.onProgress,
       );
     } finally {
@@ -310,7 +313,6 @@ export class HttpConnection implements Connection {
           body: "json",
         },
         opts.signal,
-        false,
         opts.onProgress,
         this.options.compression === "none" ? chunks : frames(chunks, this.options.compression),
       );
@@ -786,27 +788,25 @@ export class HttpConnection implements Connection {
 
   /**
    * POSTs a statement (with `data` as the request body, for an INSERT) and reads its response
-   * body to the end (kept only when `keep`). A non-200 status or
-   * an exception at the end of the body rejects with ClickHouseError; a body cut short without
-   * one with ConnectionError `ECONNRESET`. At the end, `onProgress` gets the summary header.
+   * body to the end. A non-200 status or an exception at the end of the body rejects with
+   * ClickHouseError; a body cut short without one with ConnectionError `ECONNRESET`. At the end,
+   * `onProgress` gets the summary header.
    */
   private async run(
     s: Omit<HttpStatement, "compression">,
     signal: AbortSignal | undefined,
-    keep: boolean,
     onProgress?: (p: Progress) => void,
     data?: AsyncIterable<Uint8Array>,
-  ): Promise<Uint8Array> {
+  ): Promise<void> {
     const res = await this.post(s, signal, data);
-    if (!keep) await this.checkOrigin(res);
-    const { body, error } =
+    await this.checkOrigin(res);
+    const { error } =
       s.body === "json" || insertStatement(s.sql)
         ? await this.drainInsert(res)
-        : await this.drain(res, keep);
+        : await this.drain(res, false);
     if (error !== undefined) throw error;
     const progress = summary(res.headers);
     if (progress !== undefined) onProgress?.(progress);
-    return body;
   }
 
   /**

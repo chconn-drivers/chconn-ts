@@ -8,6 +8,7 @@ import { HttpConnection } from "../../src/client/http-connection.js";
 import type { InsertStream } from "../../src/client/insert.js";
 import { createPool, Pool } from "../../src/client/pool.js";
 import { createColumn } from "../../src/columns/factory.js";
+import { createClient } from "../../src/compat/index.js";
 import { encodeFrame } from "../../src/compress/frame.js";
 import { ClickHouseError } from "../../src/errors/clickhouse-error.js";
 import {
@@ -43,6 +44,8 @@ async function fake(
   ping = "Ok.\n",
   /** An INSERT (its query in the URL): the handler owns the request body. */
   onInsert?: (req: http.IncomingMessage, res: http.ServerResponse) => void,
+  /** Every answer to a query has no length and ends with its connection. */
+  noLength = false,
 ): Promise<Fake> {
   const requests: http.IncomingHttpHeaders[] = [];
   const urls: string[] = [];
@@ -52,6 +55,11 @@ async function fake(
     urls.push(req.url ?? "");
     if (req.method === "GET" && req.url?.endsWith("/ping")) return void res.end(ping);
     res.setHeader("X-ClickHouse-Query-Id", "q");
+    if (noLength) {
+      res.useChunkedEncodingByDefault = false;
+      res.shouldKeepAlive = false;
+      res.flushHeaders();
+    }
     if (onInsert && new URL(req.url ?? "/", "http://x").searchParams.has("query")) {
       return onInsert(req, res);
     }
@@ -563,6 +571,15 @@ describe("HttpConnection (fake server)", () => {
       await (conn as HttpConnection).selectDetached("SELECT 1", "q");
     },
   );
+
+  it("the compat client takes answers without a length, from its first request on", async () => {
+    const f = await fake((_sql, _req, res) => res.end("1\n"), undefined, undefined, true);
+    const client = createClient({ url: f.url });
+    const rs = await client.query({ query: "SELECT 1", format: "TabSeparated" });
+    expect(await rs.text()).toBe("1\n");
+    await client.close();
+    expect(String(await caught((await open(f.url)).exec("SELECT 1")))).toMatch(/can be cut/);
+  });
 
   it("insert: a connection dropped mid-body rejects pending writes with ConnectionError", async () => {
     const f = await fake(undefined, undefined, (req) => {
