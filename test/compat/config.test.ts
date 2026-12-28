@@ -265,6 +265,11 @@ describe("resolveConfig scheme and URL errors", () => {
     expect(http.connect.tls).toBeUndefined();
     const https = resolve({ url: "clickhouse://h:8443" });
     expect(https.connect).toMatchObject({ transport: "http", port: 8443, tls: true });
+    const native = resolve({ url: "clickhouse://h:8443", transport: "tcp" });
+    expect(native.connect).toMatchObject({ transport: "tcp", port: 8443 });
+    expect(native.connect.tls).toBeUndefined();
+    expect(resolve({ url: "clickhouse://h:18123", transport: "http" }).transport).toBe("http");
+    expect(() => resolve({ url: "http://h", transport: "tcp" })).toThrow(RangeError);
   });
 
   it("accepts a URL object", () => {

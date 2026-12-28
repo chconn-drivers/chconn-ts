@@ -4,7 +4,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 
 ## Unreleased
 
-- A `clickhouse://` URL with port 8123 uses HTTP, and one with port 8443 HTTPS, in the core and the compat layer; so do `ConnectOptions` with one of these ports and no `transport`. They failed before, unless the server had the native protocol there: set `transport` to `tcp` for that.
+- A `clickhouse://` URL with port 8123 uses HTTP, and one with port 8443 HTTPS, in the core and the compat layer; so do `ConnectOptions` with one of these ports and no `transport`. They failed before, unless the server had the native protocol there: set `transport` to `tcp` for that (a new option in the compat layer).
 
 ## 0.2.0
 
