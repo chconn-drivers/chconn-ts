@@ -693,10 +693,7 @@ export class TcpConnection implements Connection {
       } else {
         const w = new ByteWriter();
         encodeData(w, this.negotiated, columns, compression, this.info);
-        const bytes = w.finish();
-        // Lets the socket read first what the server sent while the caller built this block: a
-        // write that fails destroys the socket, and with it the exception that says why.
-        data = this.transport.turn?.().then(() => bytes) ?? Promise.resolve(bytes);
+        data = Promise.resolve(w.finish());
       }
     } catch (e) {
       return Promise.reject(e);
@@ -711,6 +708,9 @@ export class TcpConnection implements Connection {
     const run = this.writeChain.then(async () => {
       try {
         const bytes = await data;
+        // Lets the socket read what the server has sent: a write that fails destroys the socket,
+        // and with it the exception that says why.
+        await this.transport.turn?.();
         if (this.current === "closed") throw new ConnectionClosedError();
         await this.transport.write(bytes);
       } catch (e) {
@@ -725,7 +725,10 @@ export class TcpConnection implements Connection {
 
   /** @internal Writes the empty Data block that ends an INSERT's data. */
   sendEndOfData(): Promise<void> {
-    return this.send((w) => encodeEmptyData(w, this.negotiated, this.options.compression));
+    if (this.current === "closed") return Promise.reject(new ConnectionClosedError());
+    const w = new ByteWriter();
+    encodeEmptyData(w, this.negotiated, this.options.compression);
+    return this.writeInOrder(Promise.resolve(w.finish()));
   }
 
   /**

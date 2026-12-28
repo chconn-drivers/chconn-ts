@@ -686,7 +686,7 @@ describe("InsertStream", () => {
         await s.flush();
         if (reason !== undefined) t.serve(reason);
         t.closed = true;
-        s.append(1n);
+        if (!end) s.append(1n);
         const e = await caught(end ? s.end() : s.flush());
         if (reason === undefined) {
           expect(e).toBeInstanceOf(ConnectionError);
@@ -698,6 +698,32 @@ describe("InsertStream", () => {
         expect(conn.state).toBe("closed");
       }
     }
+  });
+
+  it.each([false, true])("reads what arrived before each queued write (end: %j)", async (end) => {
+    const { conn, t } = await open();
+    t.onWrite = () => {
+      t.onWrite = undefined;
+      t.serve(INSERT_HEADER);
+    };
+    const s = await conn.insertStream("INSERT INTO t VALUES", { blockRows: 1 });
+    // The socket reads only in a turn of the event loop, and not once a write failed.
+    let arrived: Uint8Array | undefined;
+    let writes = 0;
+    Object.assign(t, {
+      turn: async () => {
+        if (arrived !== undefined) t.serve(arrived);
+        arrived = undefined;
+      },
+    });
+    t.onWrite = () => {
+      if (++writes === 2) {
+        arrived = exception(469, "not_five");
+        t.closed = true;
+      }
+    };
+    for (let i = 0; i < (end ? 2 : 3); i++) s.append(1n);
+    expect(await caught(end ? s.end() : s.flush())).toBeInstanceOf(ClickHouseError);
   });
 
   it("disposing during the ping after an insert error waits for the connection", async () => {
