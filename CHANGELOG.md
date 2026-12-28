@@ -7,6 +7,7 @@ chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a mi
 - Over HTTP, a 200 response that is not from ClickHouse (no `X-ClickHouse-*` header: a proxy that took the upload, a sign-in page) is a `ProtocolError` for an insert, `exec` and an empty result. An insert that was not stored resolved. The compat layer gives such a response as the official client does.
 - Over HTTP, an insert whose 200 response has a text that is no known error (`std::exception. …`) is a `ProtocolError`: it resolved.
 - Over HTTP, a response with no length that is not chunked is a `ProtocolError`: one that was cut read as whole.
+- A `clickhouse://` URL with port 8123 uses HTTP, and one with port 8443 HTTPS, in the core and the compat layer; so do `ConnectOptions` with one of these ports and no `transport`. They failed before, unless the server had the native protocol there: set `transport` to `tcp` for that (a new option in the compat layer).
 
 ## 0.2.0
 

@@ -56,7 +56,14 @@ import {
   serializeJsonRows,
 } from "./json-rows.js";
 import { type QueryOptions, QueryResult } from "./query.js";
-import { awaitsData, httpInsertSql, insertColumnList, jsonInsertSql, mayTakeData } from "./sql.js";
+import {
+  awaitsData,
+  httpInsertSql,
+  insertColumnList,
+  isInsert,
+  jsonInsertSql,
+  mayTakeData,
+} from "./sql.js";
 
 registerZstd(nodeZstd);
 
@@ -764,7 +771,7 @@ export class HttpConnection implements Connection {
     if (
       o.raw !== true &&
       !res.headers.has("content-length") &&
-      !/\bchunked\s*$/i.test(res.headers.get("transfer-encoding") ?? "")
+      !/(?:^|,)\s*chunked\s*$/i.test(res.headers.get("transfer-encoding") ?? "")
     ) {
       await res.chunks[Symbol.asyncIterator]().return?.();
       throw new ProtocolError(
@@ -790,7 +797,9 @@ export class HttpConnection implements Connection {
     const res = await this.post(s, signal, data);
     if (!keep) await this.checkOrigin(res);
     const { body, error } =
-      s.body === "json" ? await this.drainInsert(res) : await this.drain(res, keep);
+      s.body === "json" || isInsert(s.sql)
+        ? await this.drainInsert(res)
+        : await this.drain(res, keep);
     if (error !== undefined) throw error;
     const progress = summary(res.headers);
     if (progress !== undefined) onProgress?.(progress);

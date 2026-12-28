@@ -512,22 +512,28 @@ describe("HttpConnection (fake server)", () => {
   );
 
   it("insert: a 200 answer with a text that is no known error rejects", async () => {
-    const f = await fake(undefined, undefined, (req, res) => {
-      req.resume();
-      req.on("end", () => res.end("std::exception. Code: 1001, type: std::bad_alloc"));
-    });
+    const text = "std::exception. Code: 1001, type: std::bad_alloc";
+    const f = await fake(
+      (_sql, _req, res) => res.end(text),
+      undefined,
+      (req, res) => {
+        req.resume();
+        req.on("end", () => res.end(text));
+      },
+    );
     const conn = await open(f.url);
     const n = createColumn("UInt8");
     n.append(1);
     for (const p of [
       () => conn.insert("INSERT INTO t (n)", { n }),
       () => conn.insert("INSERT INTO t", { format: "JSONEachRow", values: [{ n: 1 }] }),
+      () => conn.exec("INSERT INTO t SELECT 1"),
     ]) {
       expect(String(await caught(p()))).toMatch(/std::bad_alloc/);
     }
   });
 
-  it.each(["", "Transfer-Encoding: identity\r\n"])(
+  it.each(["", "Transfer-Encoding: identity\r\n", "Transfer-Encoding: x-chunked\r\n"])(
     "a 200 answer without a length that ends with the connection rejects (%j)",
     async (header) => {
       const f = await fake((_sql, req) => {

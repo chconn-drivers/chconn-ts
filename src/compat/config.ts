@@ -1,4 +1,4 @@
-import type { ConnectOptions } from "../client/config.js";
+import { type ConnectOptions, isHttpPort } from "../client/config.js";
 import { ClickHouseLogLevel, DefaultLogger, type Logger, LogWriter } from "./logger.js";
 
 /** ClickHouse settings, sent as `clickhouse_settings`. */
@@ -28,10 +28,15 @@ export interface JSONHandling {
 export interface ClickHouseClientConfigOptions {
   /**
    * Default `http://localhost:8123`. `http://`/`https://` use ClickHouse's HTTP interface;
-   * `clickhouse://`/`clickhouses://` the native TCP protocol. URL parameters are read as by
-   * @clickhouse/client, and win over these options (with a warning).
+   * `clickhouse://`/`clickhouses://` the native TCP protocol, or HTTP with port 8123 or 8443.
+   * URL parameters are read as by @clickhouse/client, and win over these options (with a warning).
    */
   url?: string | URL;
+  /**
+   * Not in the official client. `tcp`: a `clickhouse://` URL with port 8123 or 8443 is the native
+   * protocol, which without it is HTTP. `http`: such a URL is HTTP with any port.
+   */
+  transport?: "tcp" | "http";
   /** @deprecated Use `url`. */
   host?: string;
   /** The path requests go to, for a proxy. A path in `url` is the database. */
@@ -157,13 +162,16 @@ export const unsupported = (option: string): TypeError =>
   new TypeError(`${option} is not supported by chconn/compat`);
 
 /** The config, as the official client parses it. */
-type Config = Omit<ClickHouseClientConfigOptions, "url" | "host" | "additional_headers">;
+type Config = Omit<
+  ClickHouseClientConfigOptions,
+  "url" | "host" | "additional_headers" | "transport"
+>;
 
 /** @internal Parses and validates `createClient` options; throws as the official client does. */
 export function resolveConfig(options: ClickHouseClientConfigOptions = {}): ResolvedConfig {
   checkSupported(options);
   const logger = options.log?.LoggerClass ? new options.log.LoggerClass() : new DefaultLogger();
-  const { url: rawUrl, host, additional_headers, ...base } = options;
+  const { url: rawUrl, host, additional_headers, transport, ...base } = options;
   const config: Config = { ...base };
   if (additional_headers !== undefined) {
     logger.warn({
@@ -182,7 +190,17 @@ export function resolveConfig(options: ClickHouseClientConfigOptions = {}): Reso
   mergeConfigs(config, configFromUrl(url), logger);
   checkSupported(config);
 
-  const scheme = SCHEMES[url.protocol] as (typeof SCHEMES)[string];
+  let scheme = SCHEMES[url.protocol] as (typeof SCHEMES)[string];
+  const port = url.port === "" ? scheme.port : Number(url.port);
+  if (transport !== undefined && transport !== "tcp" && transport !== "http") {
+    throw new RangeError(`transport must be "tcp" or "http"`);
+  }
+  if (transport === "tcp" && scheme.transport === "http") {
+    throw new RangeError("transport tcp needs a clickhouse:// or clickhouses:// URL");
+  }
+  if (scheme.transport === "tcp" && (transport ?? (isHttpPort(port) ? "http" : "tcp")) === "http") {
+    scheme = { transport: "http", tls: scheme.tls || port === 8443, port };
+  }
   const logLevel = config.log?.level ?? ClickHouseLogLevel.WARN;
   const requestTimeout = config.request_timeout ?? 30_000;
   const settings = config.clickhouse_settings ?? {};
@@ -200,7 +218,7 @@ export function resolveConfig(options: ClickHouseClientConfigOptions = {}): Reso
   const connect: ConnectOptions = {
     transport: scheme.transport,
     host: url.hostname.replace(/^\[(.*)\]$/, "$1"),
-    port: url.port === "" ? scheme.port : Number(url.port),
+    port,
     ...(scheme.tls ? { tls: true } : {}),
     user: config.username ?? "default",
     password: config.password ?? "",
