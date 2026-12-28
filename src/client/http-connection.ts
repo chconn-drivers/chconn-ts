@@ -67,6 +67,9 @@ import {
 
 registerZstd(nodeZstd);
 
+/** What is read of a body that is not ClickHouse's, for an error message. */
+const MAX_FOREIGN_BYTES = 16 << 10;
+
 const SERVER_INFO_SQL =
   "SELECT version() AS v, timezone() AS tz, displayName() AS name FORMAT JSONEachRow";
 
@@ -808,12 +811,13 @@ export class HttpConnection implements Connection {
 
   /**
    * Reads a 200 response body to its end, with any exception trailer split off and returned as
-   * `error` (the data is kept only when `keep`). A body cut short without a trailer, or a
+   * `error` (the data is kept only when `keep`, up to `limit` bytes). A body cut short without a trailer, or a
    * compressed one cut inside a frame, rejects with ConnectionError `ECONNRESET`.
    */
   private async drain(
     res: HttpResponse,
     keep: boolean,
+    limit = Number.POSITIVE_INFINITY,
   ): Promise<{ body: Uint8Array; error: ClickHouseError | undefined }> {
     const split = splitStreamException(
       res.headers,
@@ -821,19 +825,31 @@ export class HttpConnection implements Connection {
       this.options.compression !== "none",
     );
     const kept: Uint8Array[] = [];
-    for await (const c of this.data(res, split)) if (keep) kept.push(c.slice());
+    let size = 0;
+    for await (const c of this.data(res, split)) {
+      if (!keep || size >= limit) continue;
+      kept.push(c.slice(0, limit - size));
+      size += c.length;
+    }
     return { body: concat(kept), error: split.error };
   }
 
   /** Rejects with ProtocolError a 200 response that a proxy gave in place of ClickHouse. */
   private async checkOrigin(res: HttpResponse): Promise<void> {
     if (isFromClickHouse(res.headers)) return;
-    throw foreignResponse(await this.readAll(res, false));
+    const kept: Uint8Array[] = [];
+    let size = 0;
+    for await (const c of res.chunks) {
+      kept.push(c.slice(0, MAX_FOREIGN_BYTES - size));
+      size += c.length;
+      if (size >= MAX_FOREIGN_BYTES) break; // closes the response
+    }
+    throw foreignResponse(concat(kept));
   }
 
   /** `drain` for the response of an INSERT, which has no data: any is a ProtocolError. */
   private async drainInsert(res: HttpResponse): ReturnType<HttpConnection["drain"]> {
-    const r = await this.drain(res, true);
+    const r = await this.drain(res, true, MAX_FOREIGN_BYTES);
     if (r.error === undefined && r.body.length > 0) {
       throw new ProtocolError(`unexpected response to an INSERT: ${foreignText(r.body)}`);
     }

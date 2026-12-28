@@ -534,6 +534,21 @@ describe("HttpConnection (fake server)", () => {
     }
   });
 
+  it("reads only the start of an endless answer that is not ClickHouse's", async () => {
+    const f = await fake((_sql, _req, res) => {
+      res.sendDate = false;
+      for (const name of res.getHeaderNames()) res.removeHeader(name);
+      const more = () => {
+        while (!res.destroyed && res.write("<html>".repeat(1000)));
+      };
+      res.on("drain", more);
+      more();
+    });
+    const conn = await open(f.url);
+    const e = await caught(conn.exec("CREATE TABLE t (n UInt8) ENGINE = Memory"));
+    expect(String(e)).toMatch(/not from ClickHouse: HTTP 200: <html>/);
+  });
+
   it.each(["", "Transfer-Encoding: identity\r\n", "Transfer-Encoding: x-chunked\r\n"])(
     "a 200 answer without a length that ends with the connection rejects (%j)",
     async (header) => {
