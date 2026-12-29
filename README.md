@@ -2,7 +2,7 @@
 
 ![license: MIT](https://img.shields.io/badge/license-MIT-blue) ![node: >=24](https://img.shields.io/badge/node-%3E%3D24-green) ![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-green)
 
-A zero-dependency TypeScript port of the Go ClickHouse native-protocol driver [chconn](https://github.com/vahid-sohrabloo/chconn).
+A zero-dependency TypeScript port of the Go ClickHouse native-protocol driver [chconn](https://github.com/chconn-drivers/chconn).
 
 It has TCP (native protocol) and HTTP clients with a columnar API, and a `@clickhouse/client`-compatible layer, `chconn/compat` (see [Migrating from @clickhouse/client](#migrating-from-clickhouseclient)). It is still 0.x, so a minor version may break the API. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
