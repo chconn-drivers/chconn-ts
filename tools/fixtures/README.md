@@ -1,7 +1,7 @@
 # Go chconn interop fixtures
 
 `main.go` writes the fixtures under `testdata/` with
-[chconn](https://github.com/vahid-sohrabloo/chconn) **v3.2.0** (from the module proxy, pinned in
+[chconn](https://github.com/chconn-drivers/chconn) **v3.2.0** (from the module proxy, pinned in
 `go.mod`). `test/interop/chconn.test.ts` decodes each fixture with chconn-ts, checks the values,
 re-encodes it and requires the bytes to be identical.
 

@@ -50,7 +50,7 @@ Adds `Variant`, `Dynamic` and `JSON`, and fixes values that were stored or read 
 
 ## 0.1.0
 
-The first release. A zero-dependency ClickHouse client for TypeScript, ported from the Go driver [chconn](https://github.com/vahid-sohrabloo/chconn). Node.js 24 or later; Bun and Deno run it too. ESM and CommonJS builds, each with type declarations.
+The first release. A zero-dependency ClickHouse client for TypeScript, ported from the Go driver [chconn](https://github.com/chconn-drivers/chconn). Node.js 24 or later; Bun and Deno run it too. ESM and CommonJS builds, each with type declarations.
 
 ### Core (`chconn`)
 
