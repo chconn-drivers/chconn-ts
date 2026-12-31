@@ -1,6 +1,7 @@
 # chconn
 
 ![license: MIT](https://img.shields.io/badge/license-MIT-blue) ![node: >=24](https://img.shields.io/badge/node-%3E%3D24-green) ![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-green)
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fchconn-drivers%2Fchconn-ts.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2Fchconn-drivers%2Fchconn-ts?ref=badge_shield)
 
 A zero-dependency TypeScript port of the Go ClickHouse native-protocol driver [chconn](https://github.com/chconn-drivers/chconn).
 
@@ -293,3 +294,7 @@ Where it differs from the official client, by design:
 6. Over TCP, a `stream()` row's `text` is a getter on its prototype, which prints the line when read, not an own property: `Object.keys(row)`, spread and `JSON.stringify(row)` show only `json`, and `util.inspect` (`console.log`) shows `BlockRow { json: [Function: json] }`. Reading `text`, assigning it and `json()` behave as on the official rows, except that an assignment still replaces the text on a frozen row and `delete row.text` leaves it. A kept row keeps its whole Native block alive.
 
 Every other known difference (errors, aborts, timeouts, logging, sessions and edge cases) is listed in [Differences](docs/compat-differences.md).
+
+
+## License
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fchconn-drivers%2Fchconn-ts.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2Fchconn-drivers%2Fchconn-ts?ref=badge_large)
