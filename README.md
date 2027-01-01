@@ -111,7 +111,13 @@ for await (const block of new NativeReader([result.bytes()])) {
 
 Reading chDB's `Native` output this way is several times faster than parsing its text formats: 5M
 rows of an integer and a string took about 270 ms here, against about 1.4 s for `CSV` and 2.7 s for
-`JSONEachRow`. chDB is not a dependency of chconn; install it with `npm i chdb`.
+`JSONEachRow`, and faster than its `Arrow` output too, which apache-arrow decodes row by row in JS.
+
+Prefer it to Arrow when you want chconn's own columns — the same types a live query returns — and
+exact ClickHouse types: `LowCardinality`, `Enum`, `Decimal`, `UUID`, `Map`, `Tuple` and `Nested`
+round-trip unchanged, where Arrow flattens some of them.
+
+chDB is not a dependency of chconn; install it with `npm i chdb`.
 
 ## Choosing a transport
 
