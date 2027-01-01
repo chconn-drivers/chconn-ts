@@ -88,6 +88,31 @@ for await (const block of new NativeReader(chunks)) {
 
 `scripts/smoke.mjs` runs the same round trip against the built package.
 
+## Native data and chDB
+
+`NativeReader` reads the `Native` format from any byte source, with no server: a file written with
+`INTO OUTFILE ... FORMAT Native`, or what `clickhouse-local` or [chDB](https://github.com/chdb-io/chdb),
+ClickHouse inside Node, returns for a query:
+
+```ts
+import { queryAsync } from "chdb";
+import { NativeReader, StringColumn, UInt64Column } from "chconn";
+
+const result = await queryAsync(
+  "SELECT number AS id, toString(number) AS name FROM numbers(1000)",
+  { format: "Native" },
+);
+for await (const block of new NativeReader([result.bytes()])) {
+  const id = block.column("id", UInt64Column);
+  const name = block.column("name", StringColumn);
+  for (let i = 0; i < block.rows; i++) console.log(id.at(i), name.at(i));
+}
+```
+
+Reading chDB's `Native` output this way is several times faster than parsing its text formats: 5M
+rows of an integer and a string took about 270 ms here, against about 1.4 s for `CSV` and 2.7 s for
+`JSONEachRow`. chDB is not a dependency of chconn; install it with `npm i chdb`.
+
 ## Choosing a transport
 
 The URL scheme picks the transport; the API is the same.
