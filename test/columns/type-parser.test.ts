@@ -62,8 +62,11 @@ describe("parseType / formatType", () => {
     const text = "Enum8('\\n\\t\\r\\0\\b\\f\\\\\\'' = 1)";
     expect(parseType(text).args).toEqual([{ kind: "enum", name: "\n\t\r\0\b\f\\'", value: 1 }]);
     expect(formatType(parseType(text))).toBe(text);
-    // Other escaped characters stand for themselves; the canonical form drops the backslash.
-    expect(formatType(parseType("DateTime('\\E\\u')"))).toBe("DateTime('Eu')");
+    // Any other escape keeps its backslash, as on the server.
+    expect(parseType("Enum8('\\E\\u' = 1)").args).toEqual([
+      { kind: "enum", name: "\\E\\u", value: 1 },
+    ]);
+    expect(formatType(parseType("Enum8('\\E\\u' = 1)"))).toBe("Enum8('\\\\E\\\\u' = 1)");
   });
 
   it("parses backtick-quoted element names and quotes names that are not identifiers", () => {

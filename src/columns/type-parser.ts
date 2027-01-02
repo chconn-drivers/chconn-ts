@@ -23,7 +23,23 @@ const isIdentPart = (c: string | undefined): boolean => c !== undefined && /[A-Z
 const isDigit = (c: string | undefined): boolean => c !== undefined && c >= "0" && c <= "9";
 
 /** ClickHouse backslash escapes in quoted strings and names; any other escaped character is itself. */
-const UNESCAPE: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0", b: "\b", f: "\f" };
+const UNESCAPE: Record<string, string> = {
+  n: "\n",
+  t: "\t",
+  r: "\r",
+  "0": "\0",
+  b: "\b",
+  f: "\f",
+  a: "\x07",
+  e: "\x1b",
+  v: "\v",
+  N: "", // as the server reads it
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+  "`": "`",
+  "/": "/",
+};
 const ESCAPE: Record<string, string> = {
   "\n": "\\n",
   "\t": "\\t",
@@ -201,6 +217,10 @@ class Parser {
     if (c === "'") return quote(this.quoted("'"));
     if (c === "(") return this.literals(")");
     if (c === "[") return this.literals("]");
+    if (this.src.startsWith("tuple(", this.pos)) {
+      this.pos += "tuple".length; // how a server writes a tuple of one
+      return `tuple${this.literals(")")}`;
+    }
     LITERAL.lastIndex = this.pos;
     const m = LITERAL.exec(this.src);
     if (m === null) this.fail("expected a parameter");
@@ -253,7 +273,10 @@ class Parser {
     return Number(this.src.slice(start, this.pos));
   }
 
-  /** A `q`-quoted string: backslash escapes (UNESCAPE) and a doubled `q` stand for one character. */
+  /**
+   * A `q`-quoted string: backslash escapes (UNESCAPE, `\xHH`) and a doubled `q` stand for one
+   * character. The backslash of any other escape is kept, as the server does.
+   */
   private quoted(q: string): string {
     this.expect(q);
     let out = "";
@@ -268,8 +291,16 @@ class Parser {
       } else if (c === "\\") {
         const next = this.src[this.pos];
         if (next === undefined) this.fail("unterminated string");
-        out += UNESCAPE[next] ?? next;
         this.pos++;
+        if (next === "x") {
+          const hex = this.src.slice(this.pos, this.pos + 2);
+          // A byte from 0x80 is a part of a character.
+          if (!/^[0-7][0-9a-f]$/i.test(hex)) this.fail("expected \\x00 to \\x7f");
+          out += String.fromCharCode(Number.parseInt(hex, 16));
+          this.pos += 2;
+        } else {
+          out += UNESCAPE[next] ?? `\\${next}`;
+        }
       } else {
         out += c;
       }

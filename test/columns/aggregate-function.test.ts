@@ -166,6 +166,14 @@ describe("AggregateFunctionColumn", () => {
         "AggregateFunction(f(-0.0, [], [ [1],(2,'a') ], true, NULL, -inf, nan), UInt8)",
         "AggregateFunction(f(-0., [], [[1], (2, 'a')], true, NULL, -inf, nan), UInt8)",
       ],
+      [
+        "AggregateFunction(f(tuple( 0 ), [tuple('a')]), UInt8)",
+        "AggregateFunction(f(tuple(0), [tuple('a')]), UInt8)",
+      ],
+      [
+        String.raw`AggregateFunction(f('\x41\a\e\v\0\b\q\N\/'), UInt8)`,
+        `AggregateFunction(f('A\x07\x1b\x0b\\0\\b\\\\q/'), UInt8)`,
+      ],
       // One that no column is for is kept as it is.
       ["AggregateFunction(uniq, Object('json'))", "AggregateFunction(uniq, Object('json'))"],
     ] as const) {
@@ -257,6 +265,15 @@ describe("AggregateFunctionColumn", () => {
     expect(blocks).toBe(1);
   });
 
+  it("leaves a Nullable(Tuple) as it was when a NULL is refused", () => {
+    const c = createColumn("Nullable(Tuple(UInt8, AggregateFunction(sum, UInt8)))");
+    const s = bytes("1200000000000000");
+    expect(() => c.append(null)).toThrow(/has no default value/);
+    expect(c.length).toBe(0);
+    c.append([7, s]);
+    expect(c.at(0)).toEqual([7, s]);
+  });
+
   it("keeps the type parser strict", () => {
     for (const type of [
       "AggregateFunction(0.5, sum, UInt8)",
@@ -272,6 +289,9 @@ describe("AggregateFunctionColumn", () => {
       "AggregateFunction(topK(1_0), UInt8)",
       "AggregateFunction(topK(0x10), UInt8)",
       "AggregateFunction(quantile(- 1), UInt8)",
+      "AggregateFunction(f(tuple), UInt8)",
+      String.raw`AggregateFunction(f('\xc3'), UInt8)`,
+      String.raw`AggregateFunction(f('\x4'), UInt8)`,
       `AggregateFunction(f(${"[".repeat(100_000)}), UInt8)`,
       "SimpleAggregateFunction(quantile(0.5), UInt8)",
       "Array(quantile(0.5))",
