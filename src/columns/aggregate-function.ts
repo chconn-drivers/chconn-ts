@@ -1,4 +1,4 @@
-import { NeedMoreData, UnsupportedTypeError } from "../errors.js";
+import { DecodeError, NeedMoreData, UnsupportedTypeError } from "../errors.js";
 import type { ByteReader, ByteWriter } from "../internal/bytes.js";
 import { atRow } from "./append-error.js";
 import type { Column } from "./column.js";
@@ -17,9 +17,10 @@ const fixed =
     n;
 
 const uvarint: StateSize = (b, at, have) => {
-  for (let i = 0; i < have; i++) {
-    if ((b[at + i] as number) < 0x80 || i === 9) return i + 1;
+  for (let i = 0; i < have && i < 10; i++) {
+    if ((b[at + i] as number) < 0x80) return i + 1;
   }
+  if (have >= 10) throw new DecodeError("varint longer than 10 bytes");
   return have + 1;
 };
 
@@ -164,7 +165,13 @@ export class AggregateFunctionColumn implements Column<Uint8Array> {
     }
     const n = value.length;
     if (n === 0) return `an empty value is not a state of ${this.fn}`;
-    const size = this.size?.(value, 0, n) ?? n;
+    let size: number;
+    try {
+      size = this.size?.(value, 0, n) ?? n;
+    } catch (e) {
+      if (e instanceof DecodeError) return e.message;
+      throw e;
+    }
     if (size === n) return undefined;
     return `a state of ${this.fn} has ${size > n ? "at least " : ""}${size} bytes, got ${n}`;
   }

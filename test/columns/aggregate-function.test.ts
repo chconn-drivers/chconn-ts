@@ -145,6 +145,37 @@ describe("AggregateFunctionColumn", () => {
     );
   });
 
+  it("names its argument types as their own columns do", () => {
+    for (const [given, type] of [
+      ["AggregateFunction(sum, Decimal64(3))", "AggregateFunction(sum, Decimal(18, 3))"],
+      [
+        "AggregateFunction(1, argMax, Array(Nullable(Decimal32(2))), Enum8('b' = 2, 'a' = 1))",
+        "AggregateFunction(1, argMax, Array(Nullable(Decimal(9, 2))), Enum8('a' = 1, 'b' = 2))",
+      ],
+      // One that no column is for is kept as it is.
+      ["AggregateFunction(uniq, Object('json'))", "AggregateFunction(uniq, Object('json'))"],
+    ] as const) {
+      expect(createColumn(given).type).toBe(type);
+    }
+    expect(() => createColumn("AggregateFunction(sum, Decimal(80, 2))")).toThrow(DecodeError);
+  });
+
+  it("refuses a count whose varint does not end", () => {
+    const endless = "80".repeat(10);
+    for (const [type, state] of [
+      ["AggregateFunction(count)", endless],
+      ["AggregateFunction(avg, UInt8)", `1200000000000000${endless}`],
+    ] as const) {
+      expect(() => createColumn(type).append(bytes(state))).toThrow(
+        new RangeError("varint longer than 10 bytes (row 0)"),
+      );
+      expect(() => read(type, bytes(`${state}00`), 1)).toThrow(DecodeError);
+    }
+    expect(hexOf(read("AggregateFunction(count)", bytes(`${"ff".repeat(9)}01`), 1).c)).toEqual([
+      `${"ff".repeat(9)}01`,
+    ]);
+  });
+
   it("does not take a length past the data as one to allocate", () => {
     expect(() => read("AggregateFunction(any, String)", bytes("ffffff7f616263"), 1)).toThrow(
       NeedMoreData,
@@ -188,6 +219,8 @@ describe("AggregateFunctionColumn", () => {
       "AggregateFunction(0.5, sum, UInt8)",
       "AggregateFunction(quantile(0.5)",
       "AggregateFunction(quantile('0.5), UInt8)",
+      "AggregateFunction(quantile(0.5], UInt8)",
+      "AggregateFunction(quantile([0.5)], UInt8)",
       "SimpleAggregateFunction(quantile(0.5), UInt8)",
       "Array(quantile(0.5))",
     ]) {

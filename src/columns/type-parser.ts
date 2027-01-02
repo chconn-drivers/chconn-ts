@@ -176,7 +176,7 @@ class Parser {
    */
   private parameters(): string {
     let out = "";
-    let depth = 0;
+    const open: string[] = []; // what closes each
     do {
       const c = this.src[this.pos];
       if (c === undefined) this.fail("expected ')'");
@@ -186,12 +186,12 @@ class Parser {
         out += this.src.slice(start, this.pos);
         continue;
       }
+      if (c === "(") open.push(")");
+      else if (c === "[") open.push("]");
+      else if ((c === ")" || c === "]") && open.pop() !== c) this.fail(`unexpected '${c}'`);
       this.pos++;
-      if (c === " " || c === "\t") continue;
-      if (c === "(" || c === "[") depth++;
-      if (c === ")" || c === "]") depth--;
-      out += c === "," ? ", " : c;
-    } while (depth > 0);
+      if (c !== " " && c !== "\t") out += c === "," ? ", " : c;
+    } while (open.length > 0);
     return out;
   }
 

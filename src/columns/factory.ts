@@ -198,7 +198,9 @@ class Factory {
         const fn = args[at];
         if (fn?.kind !== "function") this.bad(node, "expected a function");
         const types = args.slice(at + 1).map((a) => this.inner(node, a));
-        return new AggregateFunctionColumn(formatType(node), fn.name, types);
+        const named = types.map((t) => ({ kind: "type" as const, node: this.named(t, depth + 1) }));
+        const type = formatType({ name, args: [...args.slice(0, at + 1), ...named] });
+        return new AggregateFunctionColumn(type, fn.name, types);
       }
       case "Decimal":
         this.arity(node, 2);
@@ -279,6 +281,16 @@ class Factory {
         return this.json(node, depth);
       default:
         throw new UnsupportedTypeError(this.full, name);
+    }
+  }
+
+  /** `node` with the name its column has, such as Decimal(18, 3) for Decimal64(3). */
+  private named(node: TypeNode, depth: number): TypeNode {
+    try {
+      return { name: this.build(node, depth).type, args: [] };
+    } catch (e) {
+      if (e instanceof UnsupportedTypeError) return node; // the states can still be inserted
+      throw e;
     }
   }
 
