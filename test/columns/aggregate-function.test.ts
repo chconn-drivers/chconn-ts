@@ -160,26 +160,49 @@ describe("AggregateFunctionColumn", () => {
     expect(() => createColumn("AggregateFunction(sum, Decimal(80, 2))")).toThrow(DecodeError);
   });
 
-  it("refuses a count whose varint does not end", () => {
-    const endless = "80".repeat(10);
+  it.each(["80".repeat(10), `${"80".repeat(9)}02`])("refuses a count of %s", (count) => {
     for (const [type, state] of [
-      ["AggregateFunction(count)", endless],
-      ["AggregateFunction(avg, UInt8)", `1200000000000000${endless}`],
+      ["AggregateFunction(count)", count],
+      ["AggregateFunction(avg, UInt8)", `1200000000000000${count}`],
     ] as const) {
       expect(() => createColumn(type).append(bytes(state))).toThrow(
-        new RangeError("varint longer than 10 bytes (row 0)"),
+        new RangeError("the varint of a count is over 64 bits (row 0)"),
       );
       expect(() => read(type, bytes(`${state}00`), 1)).toThrow(DecodeError);
     }
-    expect(hexOf(read("AggregateFunction(count)", bytes(`${"ff".repeat(9)}01`), 1).c)).toEqual([
-      `${"ff".repeat(9)}01`,
-    ]);
+  });
+
+  it("takes the largest count", () => {
+    const largest = `${"ff".repeat(9)}01`;
+    expect(hexOf(read("AggregateFunction(count)", bytes(largest), 1).c)).toEqual([largest]);
+  });
+
+  it("reads a block whose Arrays hold no states of an unknown size", async () => {
+    const a = createColumn("Array(AggregateFunction(uniq, UInt64))");
+    a.append([]);
+    a.append([]);
+    const chunks: Uint8Array[] = [];
+    await new NativeWriter({ write: (b) => void chunks.push(b) }).writeBlock({ a });
+    const got: unknown[] = [];
+    for await (const b of new NativeReader(chunks)) got.push(b.column("a").at(0), b.rows);
+    expect(got).toEqual([[], 2]);
+  });
+
+  it("does not know the size of a FixedString past the server's limit", () => {
+    const state = new Uint8Array([1, 2]);
+    const type = (n: number) => `AggregateFunction(min, FixedString(${n}))`;
+    expect(() => createColumn(type(0xffffff)).append(state)).toThrow(/at least 16777216 bytes/);
+    createColumn(type(0x1000000)).append(state);
+    expect(() => read(type(0x1000000), state, 1)).toThrow(UnsupportedTypeError);
   });
 
   it("does not take a length past the data as one to allocate", () => {
     expect(() => read("AggregateFunction(any, String)", bytes("ffffff7f616263"), 1)).toThrow(
       NeedMoreData,
     );
+    expect(() =>
+      createColumn("AggregateFunction(any, String)").append(bytes("ffffff7f616263")),
+    ).toThrow("a state of any has at least 2147483651 bytes, got 7 (row 0)");
   });
 
   it("is read and written in an Array, a Map and a Tuple, byte by byte", async () => {

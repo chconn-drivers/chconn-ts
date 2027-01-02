@@ -17,10 +17,12 @@ const fixed =
     n;
 
 const uvarint: StateSize = (b, at, have) => {
-  for (let i = 0; i < have && i < 10; i++) {
-    if ((b[at + i] as number) < 0x80) return i + 1;
+  for (let i = 0; i < have; i++) {
+    const byte = b[at + i] as number;
+    // The tenth byte has the last bit of the 64.
+    if (i === 9 && byte > 1) throw new DecodeError("the varint of a count is over 64 bits");
+    if (byte < 0x80) return i + 1;
   }
-  if (have >= 10) throw new DecodeError("varint longer than 10 bytes");
   return have + 1;
 };
 
@@ -68,10 +70,13 @@ const SIZES = new Map<string, number>([
   ["Decimal256", 32],
 ]);
 
+/** The server's limit of the N of FixedString(N). */
+const MAX_FIXED_STRING = 0xffffff;
+
 /** The size of a value of type `t`, or 0 when that is not fixed. */
 function valueSize({ name, args }: TypeNode): number {
   const n = args[0]?.kind === "number" ? args[0].value : 0;
-  if (name === "FixedString") return n;
+  if (name === "FixedString") return n <= MAX_FIXED_STRING ? n : 0;
   if (name === "Decimal") return n <= 9 ? 4 : n <= 18 ? 8 : n <= 38 ? 16 : 32;
   if (name.startsWith("Interval")) return 8;
   return SIZES.get(name) ?? 0;
