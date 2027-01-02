@@ -228,7 +228,8 @@ class Parser {
     this.pos += m[0].length;
     const [, sign, word, number] = m as unknown as [string, string, string?, string?];
     if (number === undefined) return sign + word;
-    return sign + (/^\d+$/.test(number) ? String(BigInt(number)) : formatFloat(Number(number)));
+    if (/^\d+$/.test(number)) return String(BigInt(sign + number)); // -0 is 0
+    return sign + formatFloat(Number(number));
   }
 
   /** Parse the optional argument list of a type whose name was already consumed. */
@@ -274,6 +275,21 @@ class Parser {
     return Number(this.src.slice(start, this.pos));
   }
 
+  /** The text of a run of `\xHH`, from after its first `\x`: a character may take several. */
+  private hexBytes(): string {
+    HEX_BYTES.lastIndex = this.pos;
+    const run = HEX_BYTES.exec(this.src)?.[0];
+    if (run === undefined) this.fail("expected two hex digits");
+    const bytes = Uint8Array.from(run.split("\\x"), (h) => Number.parseInt(h, 16));
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      this.pos += run.length;
+      return text;
+    } catch {
+      return this.fail("escaped bytes that are not UTF-8");
+    }
+  }
+
   /**
    * A `q`-quoted string: backslash escapes (UNESCAPE, `\xHH`) and a doubled `q` stand for one
    * character. The backslash of any other escape is kept, as the server does.
@@ -294,11 +310,7 @@ class Parser {
         if (next === undefined) this.fail("unterminated string");
         this.pos++;
         if (next === "x") {
-          const hex = this.src.slice(this.pos, this.pos + 2);
-          // A byte from 0x80 is a part of a character.
-          if (!/^[0-7][0-9a-f]$/i.test(hex)) this.fail("expected \\x00 to \\x7f");
-          out += String.fromCharCode(Number.parseInt(hex, 16));
-          this.pos += 2;
+          out += this.hexBytes();
         } else {
           out += UNESCAPE[next] ?? `\\${next}`;
         }
@@ -308,6 +320,8 @@ class Parser {
     }
   }
 }
+
+const HEX_BYTES = /[0-9a-fA-F]{2}(?:\\x[0-9a-fA-F]{2})*/y;
 
 /** A parameter that is not a string or a list: its sign, then a word or a number. */
 const LITERAL =

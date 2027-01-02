@@ -65,6 +65,12 @@ describe("parseType / formatType", () => {
     expect(parseType("Enum8('\\=\\/\\\"\\`\\N' = 1)").args).toEqual([
       { kind: "enum", name: '=/"`', value: 1 },
     ]);
+    expect(
+      parseType("Enum8('\\x41\\xc3\\xA9\\xf0\\x9f\\x98\\x80\\xef\\xbb\\xbfz' = 1)").args,
+    ).toEqual([{ kind: "enum", name: "Aé😀\ufeffz", value: 1 }]);
+    // Bytes that are not text have no name here.
+    expect(() => parseType("Enum8('\\xc3' = 1)")).toThrow(DecodeError);
+    expect(() => parseType("Enum8('\\xc3z\\xa9' = 1)")).toThrow(DecodeError);
     // Any other escape keeps its backslash, as on the server.
     expect(parseType("Enum8('\\E\\u' = 1)").args).toEqual([
       { kind: "enum", name: "\\E\\u", value: 1 },
