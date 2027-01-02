@@ -181,7 +181,8 @@ class Parser {
       this.expect(",");
       this.ws();
     }
-    let name = this.ident();
+    const written = this.ident();
+    let name = FUNCTIONS.get(written.toLowerCase()) ?? written;
     this.ws();
     if (this.src[this.pos] === "(") name += this.parameters();
     args.push({ kind: "function", name });
@@ -320,6 +321,18 @@ class Parser {
     }
   }
 }
+
+/** The server's names of common functions that are written in any case, as in `SUM`. */
+const FUNCTIONS = new Map([
+  ["count", "count"],
+  ["sum", "sum"],
+  ["avg", "avg"],
+  ["min", "min"],
+  ["max", "max"],
+  ["any_value", "any"],
+  ["first_value", "any"],
+  ["last_value", "anyLast"],
+]);
 
 const HEX_BYTES = /[0-9a-fA-F]{2}(?:\\x[0-9a-fA-F]{2})*/y;
 

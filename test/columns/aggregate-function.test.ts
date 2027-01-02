@@ -161,6 +161,10 @@ describe("AggregateFunctionColumn", () => {
         "AggregateFunction(f([1.5], '1.50,\\'x'), UInt8)",
       ],
       ["AggregateFunction(sum( ), UInt8)", "AggregateFunction(sum, UInt8)"],
+      ["AggregateFunction(SUM, UInt8)", "AggregateFunction(sum, UInt8)"],
+      ["AggregateFunction(Count)", "AggregateFunction(count)"],
+      ["AggregateFunction(any_value, UInt8)", "AggregateFunction(any, UInt8)"],
+      ["AggregateFunction(LAST_VALUE, UInt8)", "AggregateFunction(anyLast, UInt8)"],
       ["AggregateFunction(topK(010), UInt8)", "AggregateFunction(topK(10), UInt8)"],
       [
         "AggregateFunction(f(-0.0, -0, -1, [], [ [1],(2,'a') ], true, NULL, -inf, nan), UInt8)",
