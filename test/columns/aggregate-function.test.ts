@@ -162,6 +162,10 @@ describe("AggregateFunctionColumn", () => {
       ],
       ["AggregateFunction(sum( ), UInt8)", "AggregateFunction(sum, UInt8)"],
       ["AggregateFunction(topK(010), UInt8)", "AggregateFunction(topK(10), UInt8)"],
+      [
+        "AggregateFunction(f(-0.0, [], [ [1],(2,'a') ], true, NULL, -inf, nan), UInt8)",
+        "AggregateFunction(f(-0., [], [[1], (2, 'a')], true, NULL, -inf, nan), UInt8)",
+      ],
       // One that no column is for is kept as it is.
       ["AggregateFunction(uniq, Object('json'))", "AggregateFunction(uniq, Object('json'))"],
     ] as const) {
@@ -260,6 +264,15 @@ describe("AggregateFunctionColumn", () => {
       "AggregateFunction(quantile('0.5), UInt8)",
       "AggregateFunction(quantile(0.5], UInt8)",
       "AggregateFunction(quantile([0.5)], UInt8)",
+      "AggregateFunction(quantile(0.5 0.9), UInt8)",
+      "AggregateFunction(quantile(,), UInt8)",
+      "AggregateFunction(quantile(0.5,), UInt8)",
+      "AggregateFunction(quantile('a' 'b'), UInt8)",
+      "AggregateFunction(quantile(abc), UInt8)",
+      "AggregateFunction(topK(1_0), UInt8)",
+      "AggregateFunction(topK(0x10), UInt8)",
+      "AggregateFunction(quantile(- 1), UInt8)",
+      `AggregateFunction(f(${"[".repeat(100_000)}), UInt8)`,
       "SimpleAggregateFunction(quantile(0.5), UInt8)",
       "Array(quantile(0.5))",
     ]) {

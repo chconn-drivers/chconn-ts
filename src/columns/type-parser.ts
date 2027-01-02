@@ -170,34 +170,44 @@ class Parser {
     args.push({ kind: "function", name });
   }
 
-  /**
-   * The parameters of a function with their parentheses: numbers, strings and arrays of any kind,
-   * as a server writes them.
-   */
+  /** The parameters of a function with their parentheses, as a server writes them. */
   private parameters(): string {
-    let out = "";
-    const open: string[] = []; // what closes each
-    do {
-      const c = this.src[this.pos];
-      if (c === undefined) this.fail("expected ')'");
-      if (c === "'") {
-        out += quote(this.quoted("'"));
-        continue;
+    const list = this.literals(")");
+    return list === "()" ? "" : list;
+  }
+
+  /** A list of literals up to `close`, with its brackets. */
+  private literals(close: ")" | "]"): string {
+    if (++this.depth > MAX_TYPE_DEPTH) this.fail(`nesting deeper than ${MAX_TYPE_DEPTH}`);
+    let out = this.src[this.pos++] as string;
+    this.ws();
+    if (this.src[this.pos] !== close) {
+      for (;;) {
+        out += this.literal();
+        this.ws();
+        if (this.src[this.pos] !== ",") break;
+        this.pos++;
+        this.ws();
+        out += ", ";
       }
-      NUMBER.lastIndex = this.pos;
-      const number = NUMBER.exec(this.src)?.[0];
-      if (number !== undefined) {
-        this.pos += number.length;
-        out += /^\d+$/.test(number) ? String(BigInt(number)) : formatFloat(Number(number));
-        continue;
-      }
-      if (c === "(") open.push(")");
-      else if (c === "[") open.push("]");
-      else if ((c === ")" || c === "]") && open.pop() !== c) this.fail(`unexpected '${c}'`);
-      this.pos++;
-      if (c !== " " && c !== "\t") out += c === "," ? ", " : c;
-    } while (open.length > 0);
-    return out === "()" ? "" : out;
+    }
+    this.expect(close);
+    this.depth--;
+    return out + close;
+  }
+
+  private literal(): string {
+    const c = this.src[this.pos];
+    if (c === "'") return quote(this.quoted("'"));
+    if (c === "(") return this.literals(")");
+    if (c === "[") return this.literals("]");
+    LITERAL.lastIndex = this.pos;
+    const m = LITERAL.exec(this.src);
+    if (m === null) this.fail("expected a parameter");
+    this.pos += m[0].length;
+    const [, sign, word, number] = m as unknown as [string, string, string?, string?];
+    if (number === undefined) return sign + word;
+    return sign + (/^\d+$/.test(number) ? String(BigInt(number)) : formatFloat(Number(number)));
   }
 
   /** Parse the optional argument list of a type whose name was already consumed. */
@@ -267,8 +277,9 @@ class Parser {
   }
 }
 
-/** An unsigned number, integer or not. */
-const NUMBER = /(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/y;
+/** A parameter that is not a string or a list: its sign, then a word or a number. */
+const LITERAL =
+  /(-?)(?:(true|false|NULL|inf|nan)|((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))(?![\w.])/y;
 
 /** A Float64 as the server writes it: as JavaScript does, but for `1.` and `1e21`. */
 function formatFloat(n: number): string {
