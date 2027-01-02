@@ -39,6 +39,7 @@ const UNESCAPE: Record<string, string> = {
   '"': '"',
   "`": "`",
   "/": "/",
+  "=": "=",
 };
 const ESCAPE: Record<string, string> = {
   "\n": "\\n",

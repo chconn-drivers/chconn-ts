@@ -62,6 +62,9 @@ describe("parseType / formatType", () => {
     const text = "Enum8('\\n\\t\\r\\0\\b\\f\\\\\\'' = 1)";
     expect(parseType(text).args).toEqual([{ kind: "enum", name: "\n\t\r\0\b\f\\'", value: 1 }]);
     expect(formatType(parseType(text))).toBe(text);
+    expect(parseType("Enum8('\\=\\/\\\"\\`\\N' = 1)").args).toEqual([
+      { kind: "enum", name: '=/"`', value: 1 },
+    ]);
     // Any other escape keeps its backslash, as on the server.
     expect(parseType("Enum8('\\E\\u' = 1)").args).toEqual([
       { kind: "enum", name: "\\E\\u", value: 1 },
