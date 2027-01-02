@@ -188,7 +188,7 @@ class Parser {
       const number = NUMBER.exec(this.src)?.[0];
       if (number !== undefined) {
         this.pos += number.length;
-        out += /^\d+$/.test(number) ? number : formatFloat(Number(number));
+        out += /^\d+$/.test(number) ? String(BigInt(number)) : formatFloat(Number(number));
         continue;
       }
       if (c === "(") open.push(")");
@@ -197,7 +197,7 @@ class Parser {
       this.pos++;
       if (c !== " " && c !== "\t") out += c === "," ? ", " : c;
     } while (open.length > 0);
-    return out;
+    return out === "()" ? "" : out;
   }
 
   /** Parse the optional argument list of a type whose name was already consumed. */

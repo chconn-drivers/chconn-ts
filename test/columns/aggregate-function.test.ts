@@ -160,6 +160,8 @@ describe("AggregateFunctionColumn", () => {
         "AggregateFunction(f([1.50], '1.50,''x'), UInt8)",
         "AggregateFunction(f([1.5], '1.50,\\'x'), UInt8)",
       ],
+      ["AggregateFunction(sum( ), UInt8)", "AggregateFunction(sum, UInt8)"],
+      ["AggregateFunction(topK(010), UInt8)", "AggregateFunction(topK(10), UInt8)"],
       // One that no column is for is kept as it is.
       ["AggregateFunction(uniq, Object('json'))", "AggregateFunction(uniq, Object('json'))"],
     ] as const) {
@@ -178,6 +180,12 @@ describe("AggregateFunctionColumn", () => {
       );
       expect(() => read(type, bytes(`${state}00`), 1)).toThrow(DecodeError);
     }
+  });
+
+  it("reads the states of a function written with empty parentheses", () => {
+    expect(hexOf(read("AggregateFunction(sum(), UInt8)", bytes("1200000000000000"), 1).c)).toEqual([
+      "1200000000000000",
+    ]);
   });
 
   it("takes the largest count", () => {
