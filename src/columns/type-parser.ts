@@ -11,7 +11,9 @@ export type TypeArg =
   /** `name=value`: Dynamic(max_types=N), JSON(max_dynamic_paths=N, max_dynamic_types=N). */
   | { kind: "setting"; name: string; value: number }
   /** JSON(SKIP path) and JSON(SKIP REGEXP 're'). */
-  | { kind: "skip"; regexp: boolean; value: string };
+  | { kind: "skip"; regexp: boolean; value: string }
+  /** The function of an AggregateFunction, with any parameters: `uniq`, `quantiles(0.5, 0.9)`. */
+  | { kind: "function"; name: string };
 
 /** Deepest type nesting accepted; deeper input is a DecodeError, not a stack overflow. */
 export const MAX_TYPE_DEPTH = 64;
@@ -21,7 +23,24 @@ const isIdentPart = (c: string | undefined): boolean => c !== undefined && /[A-Z
 const isDigit = (c: string | undefined): boolean => c !== undefined && c >= "0" && c <= "9";
 
 /** ClickHouse backslash escapes in quoted strings and names; any other escaped character is itself. */
-const UNESCAPE: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0", b: "\b", f: "\f" };
+const UNESCAPE: Record<string, string> = {
+  n: "\n",
+  t: "\t",
+  r: "\r",
+  "0": "\0",
+  b: "\b",
+  f: "\f",
+  a: "\x07",
+  e: "\x1b",
+  v: "\v",
+  N: "", // as the server reads it
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+  "`": "`",
+  "/": "/",
+  "=": "=",
+};
 const ESCAPE: Record<string, string> = {
   "\n": "\\n",
   "\t": "\\t",
@@ -154,6 +173,66 @@ class Parser {
     return { kind: "type", node: this.afterName(name) };
   }
 
+  /** AggregateFunction's version, if it has one (`1, sumMap, ...`), then its function. */
+  private aggregate(args: TypeArg[]): void {
+    this.ws();
+    if (isDigit(this.src[this.pos])) {
+      args.push({ kind: "number", value: this.int() });
+      this.expect(",");
+      this.ws();
+    }
+    const written = this.ident();
+    let name = FUNCTIONS.get(written.toLowerCase()) ?? written;
+    this.ws();
+    if (this.src[this.pos] === "(") name += this.parameters();
+    args.push({ kind: "function", name });
+  }
+
+  /** The parameters of a function with their parentheses, as a server writes them. */
+  private parameters(): string {
+    const list = this.literals(")");
+    return list === "()" ? "" : list;
+  }
+
+  /** A list of literals up to `close`, with its brackets. */
+  private literals(close: ")" | "]"): string {
+    if (++this.depth > MAX_TYPE_DEPTH) this.fail(`nesting deeper than ${MAX_TYPE_DEPTH}`);
+    let out = this.src[this.pos++] as string;
+    this.ws();
+    if (this.src[this.pos] !== close) {
+      for (;;) {
+        out += this.literal();
+        this.ws();
+        if (this.src[this.pos] !== ",") break;
+        this.pos++;
+        this.ws();
+        out += ", ";
+      }
+    }
+    this.expect(close);
+    this.depth--;
+    return out + close;
+  }
+
+  private literal(): string {
+    const c = this.src[this.pos];
+    if (c === "'") return quote(this.quoted("'"));
+    if (c === "(") return this.literals(")");
+    if (c === "[") return this.literals("]");
+    if (this.src.startsWith("tuple(", this.pos)) {
+      this.pos += "tuple".length; // how a server writes a tuple of one
+      return `tuple${this.literals(")")}`;
+    }
+    LITERAL.lastIndex = this.pos;
+    const m = LITERAL.exec(this.src);
+    if (m === null) this.fail("expected a parameter");
+    this.pos += m[0].length;
+    const [, sign, word, number] = m as unknown as [string, string, string?, string?];
+    if (number === undefined) return sign + word;
+    if (/^\d+$/.test(number)) return String(BigInt(sign + number)); // -0 is 0
+    return sign + formatFloat(Number(number));
+  }
+
   /** Parse the optional argument list of a type whose name was already consumed. */
   private afterName(name: string): TypeNode {
     this.ws();
@@ -168,7 +247,8 @@ class Parser {
         this.depth--;
         return { name, args };
       }
-      args.push(this.arg(name));
+      if (name === "AggregateFunction") this.aggregate(args);
+      else args.push(this.arg(name));
       for (;;) {
         this.ws();
         const c = this.src[this.pos];
@@ -196,7 +276,25 @@ class Parser {
     return Number(this.src.slice(start, this.pos));
   }
 
-  /** A `q`-quoted string: backslash escapes (UNESCAPE) and a doubled `q` stand for one character. */
+  /** The text of a run of `\xHH`, from after its first `\x`: a character may take several. */
+  private hexBytes(): string {
+    HEX_BYTES.lastIndex = this.pos;
+    const run = HEX_BYTES.exec(this.src)?.[0];
+    if (run === undefined) this.fail("expected two hex digits");
+    const bytes = Uint8Array.from(run.split("\\x"), (h) => Number.parseInt(h, 16));
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      this.pos += run.length;
+      return text;
+    } catch {
+      return this.fail("escaped bytes that are not UTF-8");
+    }
+  }
+
+  /**
+   * A `q`-quoted string: backslash escapes (UNESCAPE, `\xHH`) and a doubled `q` stand for one
+   * character. The backslash of any other escape is kept, as the server does.
+   */
   private quoted(q: string): string {
     this.expect(q);
     let out = "";
@@ -211,13 +309,41 @@ class Parser {
       } else if (c === "\\") {
         const next = this.src[this.pos];
         if (next === undefined) this.fail("unterminated string");
-        out += UNESCAPE[next] ?? next;
         this.pos++;
+        if (next === "x") {
+          out += this.hexBytes();
+        } else {
+          out += UNESCAPE[next] ?? `\\${next}`;
+        }
       } else {
         out += c;
       }
     }
   }
+}
+
+/** The server's names of common functions that are written in any case, as in `SUM`. */
+const FUNCTIONS = new Map([
+  ["count", "count"],
+  ["sum", "sum"],
+  ["avg", "avg"],
+  ["min", "min"],
+  ["max", "max"],
+  ["any_value", "any"],
+  ["first_value", "any"],
+  ["last_value", "anyLast"],
+]);
+
+const HEX_BYTES = /[0-9a-fA-F]{2}(?:\\x[0-9a-fA-F]{2})*/y;
+
+/** A parameter that is not a string or a list: its sign, then a word or a number. */
+const LITERAL =
+  /(-?)(?:(true|false|NULL|inf|nan)|((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))(?![\w.])/y;
+
+/** A Float64 as the server writes it: as JavaScript does, but for `1.` and `1e21`. */
+function formatFloat(n: number): string {
+  const s = String(n).replace("e+", "e");
+  return /^\d+$/.test(s) ? `${s}.` : s;
 }
 
 const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
@@ -280,6 +406,8 @@ function formatArg(arg: TypeArg, parent: string, bare: readonly string[]): strin
       return `${quote(arg.name)} = ${arg.value}`;
     case "setting":
       return `${arg.name}=${arg.value}`;
+    case "function":
+      return arg.name;
     case "skip":
       return arg.regexp ? `SKIP REGEXP ${quote(arg.value)}` : `SKIP ${quoteIdent(arg.value, bare)}`;
   }

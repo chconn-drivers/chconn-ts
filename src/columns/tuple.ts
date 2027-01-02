@@ -98,7 +98,13 @@ export class TupleColumn implements Column<Row> {
 
   /** @internal Element defaults. */
   appendDefault(masked?: boolean): void {
-    for (const e of this.elements) e.appendDefault(masked);
+    const before = this.length;
+    try {
+      for (const e of this.elements) e.appendDefault(masked);
+    } catch (e) {
+      for (const el of this.elements) el.truncate(before);
+      throw e;
+    }
     this.rows++;
   }
 

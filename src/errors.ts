@@ -8,13 +8,10 @@ export class ChconnError extends Error {
 export class UnsupportedTypeError extends ChconnError {
   readonly type: string;
 
-  /** `part` names the innermost unsupported type inside `type`. */
-  constructor(type: string, part?: string) {
-    super(
-      part === undefined || part === type
-        ? `unsupported type: ${type}`
-        : `unsupported type: ${part} (in ${type})`,
-    );
+  /** `part` names the innermost unsupported type inside `type`; `hint` says what to do instead. */
+  constructor(type: string, part?: string, hint?: string) {
+    const what = part === undefined || part === type ? type : `${part} (in ${type})`;
+    super(`unsupported type: ${what}${hint === undefined ? "" : `: ${hint}`}`);
     this.type = type;
   }
 }

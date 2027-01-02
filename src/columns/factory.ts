@@ -1,4 +1,5 @@
 import { DecodeError, UnsupportedTypeError } from "../errors.js";
+import { AggregateFunctionColumn } from "./aggregate-function.js";
 import { ArrayColumn } from "./array.js";
 import { BFloat16Column } from "./bfloat16.js";
 import type { Column } from "./column.js";
@@ -93,6 +94,7 @@ const GEO_ARRAYS = new Map([
 ]);
 
 const COMPOSITE = new Set([
+  "AggregateFunction",
   "Nullable",
   "Array",
   "Map",
@@ -191,6 +193,15 @@ class Factory {
           this.build(this.inner(node, args[1]), depth + 1),
         );
       }
+      case "AggregateFunction": {
+        const at = args[0]?.kind === "number" ? 1 : 0; // after the version
+        const fn = args[at];
+        if (fn?.kind !== "function") this.bad(node, "expected a function");
+        const types = args.slice(at + 1).map((a) => this.inner(node, a));
+        const named = types.map((t) => ({ kind: "type" as const, node: this.named(t, depth + 1) }));
+        const type = formatType({ name, args: [...args.slice(0, at + 1), ...named] });
+        return new AggregateFunctionColumn(type, fn.name, types);
+      }
       case "Decimal":
         this.arity(node, 2);
         return new DecimalColumn(this.int(node, args[0]), this.int(node, args[1]));
@@ -270,6 +281,16 @@ class Factory {
         return this.json(node, depth);
       default:
         throw new UnsupportedTypeError(this.full, name);
+    }
+  }
+
+  /** `node` with the name its column has, such as Decimal(18, 3) for Decimal64(3). */
+  private named(node: TypeNode, depth: number): TypeNode {
+    try {
+      return { name: this.build(node, depth).type, args: [] };
+    } catch (e) {
+      if (e instanceof UnsupportedTypeError) return node; // the states can still be inserted
+      throw e;
     }
   }
 

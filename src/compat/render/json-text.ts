@@ -1,3 +1,4 @@
+import { AggregateFunctionColumn } from "../../columns/aggregate-function.js";
 import { ArrayColumn } from "../../columns/array.js";
 import { BFloat16Column } from "../../columns/bfloat16.js";
 import type { Column } from "../../columns/column.js";
@@ -1042,7 +1043,7 @@ export function compile(c: Column<unknown>, d: JsonOutputDefaults, v: boolean): 
       return s.includes("\uFFFD") ? validUtf8(c.bytesAt(row)) : s;
     });
   }
-  if (c instanceof FixedStringColumn) {
+  if (c instanceof FixedStringColumn || c instanceof AggregateFunctionColumn) {
     const s = c;
     return plain((row) => bytesText(s.bytesAt(row), v));
   }
