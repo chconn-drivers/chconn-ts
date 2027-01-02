@@ -152,6 +152,14 @@ describe("AggregateFunctionColumn", () => {
         "AggregateFunction(1, argMax, Array(Nullable(Decimal32(2))), Enum8('b' = 2, 'a' = 1))",
         "AggregateFunction(1, argMax, Array(Nullable(Decimal(9, 2))), Enum8('a' = 1, 'b' = 2))",
       ],
+      [
+        "AggregateFunction(quantiles(0.50, 1.0, .5, 1e-1, 1E-7, 0.0000012, 0., -2.50, 10), UInt64)",
+        "AggregateFunction(quantiles(0.5, 1., 0.5, 0.1, 1e-7, 0.0000012, 0., -2.5, 10), UInt64)",
+      ],
+      [
+        "AggregateFunction(f([1.50], '1.50,''x'), UInt8)",
+        "AggregateFunction(f([1.5], '1.50,\\'x'), UInt8)",
+      ],
       // One that no column is for is kept as it is.
       ["AggregateFunction(uniq, Object('json'))", "AggregateFunction(uniq, Object('json'))"],
     ] as const) {

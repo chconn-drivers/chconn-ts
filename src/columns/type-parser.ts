@@ -172,7 +172,7 @@ class Parser {
 
   /**
    * The parameters of a function with their parentheses: numbers, strings and arrays of any kind,
-   * kept as they are but for the spaces, which are those a server writes.
+   * as a server writes them.
    */
   private parameters(): string {
     let out = "";
@@ -181,9 +181,14 @@ class Parser {
       const c = this.src[this.pos];
       if (c === undefined) this.fail("expected ')'");
       if (c === "'") {
-        const start = this.pos;
-        this.quoted("'");
-        out += this.src.slice(start, this.pos);
+        out += quote(this.quoted("'"));
+        continue;
+      }
+      NUMBER.lastIndex = this.pos;
+      const number = NUMBER.exec(this.src)?.[0];
+      if (number !== undefined) {
+        this.pos += number.length;
+        out += /^\d+$/.test(number) ? number : formatFloat(Number(number));
         continue;
       }
       if (c === "(") open.push(")");
@@ -260,6 +265,15 @@ class Parser {
       }
     }
   }
+}
+
+/** An unsigned number, integer or not. */
+const NUMBER = /(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/y;
+
+/** A Float64 as the server writes it: as JavaScript does, but for `1.` and `1e21`. */
+function formatFloat(n: number): string {
+  const s = String(n).replace("e+", "e");
+  return /^\d+$/.test(s) ? `${s}.` : s;
 }
 
 const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
