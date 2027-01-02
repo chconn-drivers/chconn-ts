@@ -1,5 +1,6 @@
 {
   "chconn": [
+    "AggregateFunctionColumn",
     "ArrayColumn",
     "BFloat16Column",
     "Block",

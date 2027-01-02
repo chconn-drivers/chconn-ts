@@ -1,3 +1,4 @@
+export { AggregateFunctionColumn } from "./aggregate-function.js";
 export { ArrayColumn } from "./array.js";
 export { BFloat16Column } from "./bfloat16.js";
 export type { Column } from "./column.js";

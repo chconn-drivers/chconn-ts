@@ -40,7 +40,7 @@ Source and issues: [github.com/chconn-drivers/chconn-ts](https://github.com/chco
 - Offline columns for the v1 type set (integers, strings, dates, UUID, IP, enums, Nullable, Array, Map, Tuple, LowCardinality, Decimal, and Nothing, the type of `NULL`, `[]` and `map()`), with `createColumn(type)` to build one from a type string.
 - `NativeWriter` and `NativeReader` for the ClickHouse Native format, over any chunked byte source or sink.
 - 64-bit and wider integers are always `bigint`.
-- Not supported yet: `AggregateFunction`. A result with it throws `UnsupportedTypeError` naming the type.
+- `AggregateFunction` states as bytes: see [Aggregate states](#aggregate-states).
 
 Some types map as follows. Each column's `type` is the server's type string, alias included.
 
@@ -51,6 +51,7 @@ Some types map as follows. Each column's `type` is the server's type string, ali
 | `Time` | `TimeColumn` (`values: Int32Array`) | `number`, signed seconds, not limited to a day (the server prints at most ±999:59:59) |
 | `Time64(p)` | `Time64Column(p)` (`values: BigInt64Array`) | `bigint`, ticks of 10^-p seconds |
 | `SimpleAggregateFunction(f, T)` | `SimpleAggregateFunctionColumn` (the T column is `inner`) | as T |
+| `AggregateFunction(f, T...)` | `AggregateFunctionColumn` | `Uint8Array`, the bytes of the state: see [Aggregate states](#aggregate-states) |
 | `Point` | `TupleColumn` of two `Float64Column`s | `[x, y]` |
 | `Ring`, `LineString` | `ArrayColumn` of `Point` | `[x, y][]` |
 | `MultiLineString`, `Polygon`, `MultiPolygon` | `ArrayColumn` of the type one level down | nested arrays of points |
@@ -67,6 +68,25 @@ Some types map as follows. Each column's `type` is the server's type string, ali
 The server's flattened serialization (`output_format_native_use_flattened_dynamic_and_json_serialization = 1`) and JSON as a string (`output_format_native_write_json_as_string = 1`) throw `DecodeError`; leave both off.
 
 `Time` and `Time64` need `enable_time_time64_type = 1` on servers where it is off by default (it is on in 26.2 and 26.8). `Nullable(Point)` and other Nullable tuples need the server's `enable_nullable_tuple_type = 1` on 26.8, or `allow_experimental_nullable_tuple_type = 1` on 26.3 (26.2 has neither); the geo types that are arrays cannot be Nullable.
+
+### Aggregate states
+
+A value of an `AggregateFunction` column is the bytes of its state, those of `CAST(state AS String)`. So states can be copied or backed up, and inserted again:
+
+```ts
+import { createColumn, createPool, StringColumn } from "chconn";
+
+const pool = createPool(url);
+for await (const block of await pool.query("SELECT day, CAST(users AS String) AS users FROM daily")) {
+  const states = block.column("users", StringColumn);
+  const users = createColumn("AggregateFunction(uniq, UInt64)"); // the type in the table
+  // bytesAt, not at: a state is not text.
+  for (let i = 0; i < block.rows; i++) users.append(states.bytesAt(i));
+  await pool.insert("INSERT INTO daily_copy (day, users)", { day: block.column("day"), users });
+}
+```
+
+The server sends states without their lengths. A `SELECT` of the column itself works for `count`, `sum`, `avg`, `min`, `max`, `any` and `anyLast` of numbers, dates and strings. Rows of any other function throw `UnsupportedTypeError`: select `CAST(state AS String)` for the state, or `finalizeAggregation(state)` for its result. To make states from values, use `INSERT ... SELECT uniqState(x)` or another `-State` function on the server. Only insert states that came from the same function and types: the server cannot check them.
 
 ## Example
 
@@ -313,7 +333,7 @@ What's supported:
 - `createClient` with `url` (and its parameters), `username`, `password`, `database`, `application`, `clickhouse_settings`, `compression` (`request` and `response`: `true`, `false` or `{ codec: 'zstd' }`), `request_timeout`, `max_open_connections`, `keep_alive` (`enabled`, `idle_socket_ttl`), `http_headers`, `session_id`, `role`, `pathname`, `json` and `log`.
 - `query()` with `ResultSet` (`text`, `json`, `stream`, `close`, `query_id`, `response_headers`), `insert()` from arrays, objects and Node `Readable` streams, `command()`, `exec()`, `ping()` and `close()`.
 - Over TCP: `query()` in `JSON`, `JSONCompact`, `JSONEachRow`, `JSONCompactEachRow` and `JSONObjectEachRow`; `insert()` from in-memory values (arrays and objects), in any format the official client accepts them in (the JSON formats); `exec()` of statements that return no data.
-- Not over TCP yet (use HTTP for now): results with `AggregateFunction` throw chconn's `UnsupportedTypeError`. `Variant`, `Dynamic` and `JSON` render as the server prints them.
+- Not over TCP yet (use HTTP for now): results with states of an `AggregateFunction` that chconn cannot read (see [Aggregate states](#aggregate-states)) throw its `UnsupportedTypeError`. `Variant`, `Dynamic` and `JSON` render as the server prints them.
 
 Where it differs from the official client, by design:
 

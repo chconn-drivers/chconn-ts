@@ -2,6 +2,10 @@
 
 chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a minor version may break the API; a patch version does not.
 
+## Unreleased
+
+- **`AggregateFunctionColumn`**: the states of an `AggregateFunction` column as bytes, those of `CAST(state AS String)`. Any state can be inserted; those of `count`, `sum`, `avg`, `min`, `max`, `any` and `anyLast` of numbers, dates and strings are read too, also by the compat layer over TCP. Rows of another function are an `UnsupportedTypeError` that says what to select instead. `createColumn` threw for every `AggregateFunction`. `parseType` gives its function as an argument of the new kind `function`.
+
 ## 0.3.0
 
 - Over HTTP, a 200 response that is not from ClickHouse (no `X-ClickHouse-*` header: a proxy that took the upload, a sign-in page) is a `ProtocolError` for an insert, `exec` and an empty result. An insert that was not stored resolved. The compat layer gives such a response as the official client does.

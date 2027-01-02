@@ -11,7 +11,9 @@ export type TypeArg =
   /** `name=value`: Dynamic(max_types=N), JSON(max_dynamic_paths=N, max_dynamic_types=N). */
   | { kind: "setting"; name: string; value: number }
   /** JSON(SKIP path) and JSON(SKIP REGEXP 're'). */
-  | { kind: "skip"; regexp: boolean; value: string };
+  | { kind: "skip"; regexp: boolean; value: string }
+  /** The function of an AggregateFunction, with any parameters: `uniq`, `quantiles(0.5, 0.9)`. */
+  | { kind: "function"; name: string };
 
 /** Deepest type nesting accepted; deeper input is a DecodeError, not a stack overflow. */
 export const MAX_TYPE_DEPTH = 64;
@@ -154,6 +156,45 @@ class Parser {
     return { kind: "type", node: this.afterName(name) };
   }
 
+  /** AggregateFunction's version, if it has one (`1, sumMap, ...`), then its function. */
+  private aggregate(args: TypeArg[]): void {
+    this.ws();
+    if (isDigit(this.src[this.pos])) {
+      args.push({ kind: "number", value: this.int() });
+      this.expect(",");
+      this.ws();
+    }
+    let name = this.ident();
+    this.ws();
+    if (this.src[this.pos] === "(") name += this.parameters();
+    args.push({ kind: "function", name });
+  }
+
+  /**
+   * The parameters of a function with their parentheses: numbers, strings and arrays of any kind,
+   * kept as they are but for the spaces, which are those a server writes.
+   */
+  private parameters(): string {
+    let out = "";
+    let depth = 0;
+    do {
+      const c = this.src[this.pos];
+      if (c === undefined) this.fail("expected ')'");
+      if (c === "'") {
+        const start = this.pos;
+        this.quoted("'");
+        out += this.src.slice(start, this.pos);
+        continue;
+      }
+      this.pos++;
+      if (c === " " || c === "\t") continue;
+      if (c === "(" || c === "[") depth++;
+      if (c === ")" || c === "]") depth--;
+      out += c === "," ? ", " : c;
+    } while (depth > 0);
+    return out;
+  }
+
   /** Parse the optional argument list of a type whose name was already consumed. */
   private afterName(name: string): TypeNode {
     this.ws();
@@ -168,7 +209,8 @@ class Parser {
         this.depth--;
         return { name, args };
       }
-      args.push(this.arg(name));
+      if (name === "AggregateFunction") this.aggregate(args);
+      else args.push(this.arg(name));
       for (;;) {
         this.ws();
         const c = this.src[this.pos];
@@ -280,6 +322,8 @@ function formatArg(arg: TypeArg, parent: string, bare: readonly string[]): strin
       return `${quote(arg.name)} = ${arg.value}`;
     case "setting":
       return `${arg.name}=${arg.value}`;
+    case "function":
+      return arg.name;
     case "skip":
       return arg.regexp ? `SKIP REGEXP ${quote(arg.value)}` : `SKIP ${quoteIdent(arg.value, bare)}`;
   }

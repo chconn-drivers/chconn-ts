@@ -1,4 +1,5 @@
 import { DecodeError, UnsupportedTypeError } from "../errors.js";
+import { AggregateFunctionColumn } from "./aggregate-function.js";
 import { ArrayColumn } from "./array.js";
 import { BFloat16Column } from "./bfloat16.js";
 import type { Column } from "./column.js";
@@ -93,6 +94,7 @@ const GEO_ARRAYS = new Map([
 ]);
 
 const COMPOSITE = new Set([
+  "AggregateFunction",
   "Nullable",
   "Array",
   "Map",
@@ -190,6 +192,13 @@ class Factory {
           formatType(fn),
           this.build(this.inner(node, args[1]), depth + 1),
         );
+      }
+      case "AggregateFunction": {
+        const at = args[0]?.kind === "number" ? 1 : 0; // after the version
+        const fn = args[at];
+        if (fn?.kind !== "function") this.bad(node, "expected a function");
+        const types = args.slice(at + 1).map((a) => this.inner(node, a));
+        return new AggregateFunctionColumn(formatType(node), fn.name, types);
       }
       case "Decimal":
         this.arity(node, 2);
