@@ -2,7 +2,7 @@
 
 chconn follows [Semantic Versioning](https://semver.org/). While it is 0.x, a minor version may break the API; a patch version does not.
 
-## Unreleased
+## 0.4.0
 
 - **`AggregateFunctionColumn`**: the states of an `AggregateFunction` column as bytes, those of `CAST(state AS String)`. Any state can be inserted; those of `count`, `sum`, `avg`, `min`, `max`, `any` and `anyLast` of numbers, dates and strings are read too, also by the compat layer over TCP. Rows of another function are an `UnsupportedTypeError` that says what to select instead. `createColumn` threw for every `AggregateFunction`. `parseType` gives its function as an argument of the new kind `function`.
 - Strings in a type that you write, such as the names of an `Enum`, are read as the server reads them: `\x41`, `\a`, `\e` and `\v` too, and any other escape keeps its backslash (`'\q'` was `q`).
